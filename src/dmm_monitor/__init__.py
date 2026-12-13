@@ -5,7 +5,7 @@ from pathlib import Path
 
 APP_NAME = "DMM Monitor"
 ORGANIZATION = "DMM Monitor Project"
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 
 
 def api_directory() -> Path:

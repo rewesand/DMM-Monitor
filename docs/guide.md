@@ -1,6 +1,6 @@
 # DMM Monitor for Windows
 
-Version 0.4.1 · [Local API](api.md) · [Project and build instructions](../README.md)
+Version 0.4.2 · [Local API](api.md) · [Project and build instructions](../README.md)
 
 DMM Monitor shows readings from several multimeters in one window. Each instrument has its own measurement settings, pause control and recording folder.
 
@@ -34,6 +34,8 @@ Extract the entire Windows archive. Open the `DMM Monitor` folder and run `DMM M
 In USBTMC mode, select VISA device `303A:4020`, interface 0. In USB Composite mode, select `303A:4022`, interface 1. VISA may still list the old address after a mode change. Use **Test** to verify the address. The identification and firmware version come from the HP 34970A. Click **Disconnect** to return control to the 34970XE panel.
 
 Before starting a scan over USBTMC, DMM Monitor checks for readings left in the 34970A memory. It saves any such readings to a separate `.before-scan.txt` file in the recording folder, even when CSV recording is off. If the backup fails, the scan does not start.
+
+If a USB request times out, save the current series with **Ctrl+S** before reconnecting. The panel may still show USBTMC after the desktop reports **Disconnected**. An interrupted scan can leave readings in instrument memory. DMM Monitor avoids repeating a read that might already have removed data. Check the backup file for remaining samples. A new measurement starts a separate series.
 
 ### Measuring temperature with the 34970A
 

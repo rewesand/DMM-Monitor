@@ -57,8 +57,8 @@ class ScpiSession:
             self._unsynchronized = True
             raise InstrumentError(f"{command}: {exc}") from exc
 
-    def _number(self, command):
-        reply = self._query(command)
+    def _number(self, command, timeout=2.5):
+        reply = self._query(command, timeout)
         try:
             number = float(reply)
         except ValueError as exc:
@@ -376,8 +376,8 @@ class ScpiSession:
             raise InstrumentError("The SCPI block length does not match the data received.")
         return data
 
-    def _buffer_count(self):
-        count = self._number("DATA:POIN?")
+    def _buffer_count(self, timeout=2.5):
+        count = self._number("DATA:POIN?", timeout)
         if not count.is_integer() or not 0 <= count <= 50000:
             raise InstrumentError(f"Invalid {self.model} buffer count: {count}.")
         return int(count)

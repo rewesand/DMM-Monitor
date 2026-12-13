@@ -155,7 +155,8 @@ class VisaLink:
     def __init__(self, resource: str):
         from pyvisa.constants import AccessModes
 
-        self._xe_handover = is_xe_usb(resource)
+        self._xe_usb = is_xe_usb(resource)
+        self._xe_handover = self._xe_usb
         self.session = _visa_manager().open_resource(
             resource,
             access_mode=AccessModes.exclusive_lock,
@@ -177,7 +178,23 @@ class VisaLink:
                 self._xe_handover = False
         self.session.timeout = int(1000 * timeout)
         try:
-            reply = self.session.query(command).strip()
+            if self._xe_usb:
+                # The XE bridge has separate USB OUT and IN transactions.
+                # Never resend a query after a timeout, especially R?.
+                step = "write"
+                started = time.monotonic()
+                try:
+                    self.session.write(command)
+                    step = "read"
+                    started = time.monotonic()
+                    reply = self.session.read().strip()
+                except Exception as exc:
+                    elapsed = time.monotonic() - started
+                    raise InstrumentError(
+                        f"34970XE USB {step} failed after {elapsed:.2f} s (timeout {timeout:g} s). {exc}"
+                    ) from exc
+            else:
+                reply = self.session.query(command).strip()
             if len(reply) > reply_limit:
                 raise InstrumentError(f"Response to {command} exceeded {reply_limit} bytes.")
             return reply

@@ -37,6 +37,7 @@ class Instrument(ScpiSession):
         self._last_scan_time = -1.0
         self._scan_deadline = 0.0
         self._scan_sample_budget = 0.0
+        self._scan_poll_s = 0.02
         self.scan_interval_s = None
         self.scan_started = None
         self._scan_relays = {}
@@ -365,6 +366,7 @@ class Instrument(ScpiSession):
             self._timeout = max(self._reading_timeout(settings) for settings in actual.values())
             if streaming:
                 self._scan_channels = channels
+                self._scan_poll_s = self._poll_delay(actual)
                 self._scan_paused = False
                 self._last_scan_time = -1.0
                 self._scan_sample_budget = self.scan_interval_s + sum(
@@ -381,6 +383,19 @@ class Instrument(ScpiSession):
                 raise InstrumentError(f"{exc}. {restore_error}") from exc
             raise
 
+    def _poll_delay(self, actual):
+        # TEMP has NPLC but no aperture readback. Avoid flooding the XE's
+        # USB-to-UART bridge with empty queries during a slow conversion.
+        if not self.via_xe_usb or not self._line_hz:
+            return 0.02
+        integration = min((state.nplc or 0) / self._line_hz for state in actual.values())
+        return min(0.2, max(0.02, integration / 10))
+
+    def _scan_query_timeout(self, default):
+        # One outstanding transaction only. Aborting a USBTMC read on the
+        # XE can interrupt the underlying HP scan and invalidate its replies.
+        return max(default, self._timeout) if self.via_xe_usb else default
+
     def read_batch(self, cancel=None, max_count=128):
         """Read and remove the oldest available scan rows as (channel, value, seconds)."""
         if not self._scan_channels:
@@ -391,14 +406,14 @@ class Instrument(ScpiSession):
             raise ReadCancelled("Acquisition stopped.")
         if self._scan_paused:
             return []
-        available = self._buffer_count()
+        available = self._buffer_count(self._scan_query_timeout(2.5))
         if not available:
             if time.monotonic() > self._scan_deadline:
                 raise InstrumentError("The 34970A produced no new reading within the scan interval.")
             if cancel is not None:
-                cancel.wait(0.02)
+                cancel.wait(self._scan_poll_s)
             else:
-                time.sleep(0.02)
+                time.sleep(self._scan_poll_s)
             return []
         if available >= 48000:
             raise InstrumentError(
@@ -410,7 +425,7 @@ class Instrument(ScpiSession):
         return rows
 
     def _read_scan_rows(self, count):
-        reply = self._block(self._query(f"R? {count}", timeout=5))
+        reply = self._block(self._query(f"R? {count}", timeout=self._scan_query_timeout(5)))
         fields = reply.split(",") if reply else []
         if len(fields) % 3 or len(fields) > count * 3:
             raise InstrumentError("The instrument returned an invalid scan record.")
@@ -468,6 +483,11 @@ class Instrument(ScpiSession):
         if self._scan_paused:
             return []
         if self._unsynchronized:
+            if self.via_xe_usb:
+                raise InstrumentError(
+                    "Could not retrieve pending scan readings. The 34970XE may still show USBTMC. "
+                    "Save this series before reconnecting."
+                )
             raise InstrumentError(
                 "The instrument disconnected before pending scan readings could be retrieved."
             )
@@ -475,11 +495,12 @@ class Instrument(ScpiSession):
         try:
             self._write("ABOR")
             deadline = time.monotonic() + self._timeout
-            while int(self._number("STAT:OPER:COND?")) & 16:
+            timeout = self._scan_query_timeout(2.5)
+            while int(self._number("STAT:OPER:COND?", timeout)) & 16:
                 if time.monotonic() >= deadline:
                     raise InstrumentError("The 34970A scan did not stop in time.")
                 time.sleep(0.05)
-            remaining = self._buffer_count()
+            remaining = self._buffer_count(timeout)
             while remaining:
                 batch = self._read_scan_rows(min(remaining, 128))
                 if not batch:

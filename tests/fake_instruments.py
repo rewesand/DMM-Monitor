@@ -58,7 +58,7 @@ class FakeInstrument(Instrument):
         self._channels = {100: "34901A"}
         self._default = MeasurementSettings("VOLT:DC", 10, 1, True, False)
 
-    def _number(self, command):
+    def _number(self, command, timeout=2.5):
         if self.model == "34410A" and command in ("STAT:OPER:COND?", "DATA:POIN?"):
             return 0.0
         raise AssertionError(f"Unexpected numeric query {command!r}")

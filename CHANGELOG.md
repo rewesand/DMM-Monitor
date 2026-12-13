@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2 — Unreleased
+
+- Reduce empty buffer queries during slow 34970XE USBTMC scans. At 100 PLC and 50 Hz the polling delay is 200 ms. Scan queries allow up to 12 seconds for a 100 PLC temperature reading.
+- Show which USB transaction failed and how long it took. A failed transfer ends the series without automatically repeating the command.
+
 ## 0.4.1 — Initial Windows release
 
 ### Measuring and recording
