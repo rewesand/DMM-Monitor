@@ -1,0 +1,9 @@
+{
+  "model": "34970A",
+  "range": "10 V",
+  "autozero": true,
+  "session_id": "scan_34970a",
+  "mode": "DCV",
+  "unit": "V",
+  "description": "Synthetic example for DMM Monitor"
+}

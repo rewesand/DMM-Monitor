@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.ico binary
+*.png binary
+*.jpg binary
+# Preserve upstream license texts, including their original whitespace.
+tools/licenses/*.txt text eol=lf -whitespace linguist-vendored

@@ -1,0 +1,33 @@
+name: Bug report
+description: Report a connection, measurement, chart or recording problem.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report will be public. Remove serial numbers, instrument addresses, usernames and local paths. Never attach api.json or an API token. Use synthetic data when possible.
+  - type: input
+    id: version
+    attributes:
+      label: DMM Monitor version and Windows version
+      placeholder: 0.4.1 Windows x64 ZIP, Windows 11
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Instrument and interface
+      description: Include the model, module, firmware, VISA runtime or serial settings if relevant.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the measurement function, range and channel selection if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed results
+      description: Include any error message after removing identifying details.
+    validations:
+      required: true

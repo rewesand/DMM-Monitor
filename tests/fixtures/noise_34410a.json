@@ -1,0 +1,10 @@
+{
+  "model": "34410A",
+  "range": "10 V",
+  "nplc": 100,
+  "autozero": true,
+  "session_id": "noise_34410a",
+  "mode": "DCV",
+  "unit": "V",
+  "description": "Synthetic example for DMM Monitor"
+}

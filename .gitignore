@@ -1,0 +1,47 @@
+# Python environments and generated metadata
+.venv*/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage*
+htmlcov/
+
+# Distribution and PyInstaller
+/build/
+/dist/
+*.spec
+!/tools/windows.spec
+*.exe
+
+# Local instrument state, logs and captures
+api.json
+api-*.json
+api-*.lock
+.dmm-api-*
+engine.lock
+desktop.lock
+*.log
+*.csv
+*_????????_??????_??????_????????????.json
+*.before-scan.txt
+/tests/fixtures/*
+!/tests/fixtures/noise_34410a.csv
+!/tests/fixtures/noise_34410a.json
+!/tests/fixtures/scan_34970a.csv
+!/tests/fixtures/scan_34970a.json
+/Recordings/
+.env
+.env.*
+*.pfx
+*.key
+
+# Editors and OS files
+.idea/
+.vscode/
+Thumbs.db
+Desktop.ini
+.DS_Store
