@@ -161,13 +161,17 @@ class MultiDeviceGuiTests(GuiTestCase):
         original = self.status("main")
         self.request("POST", "/v1/devices", {"id": "second", "model": "34410A", "resource": "SIM::B"})
         self.prepare("second", "SIM::B")
+        # A worker can append a batch before the next Qt refresh paints the cards.
         self.wait_for(
             lambda: (
                 "second" in window.devices
                 and len(window.devices["second"].session.samples) >= 5
-                and "second" in window.rack.cards
+                and all(
+                    key in window.rack.cards and window.rack.cards[key].item.reading.strip()
+                    for key in ("main", "second")
+                )
             ),
-            "independent second series",
+            "independent second series and readings on both instrument cards",
         )
         self.assertEqual(window.active_id, "main")
         self.assertIsNot(window.devices["main"].session, window.devices["second"].session)
