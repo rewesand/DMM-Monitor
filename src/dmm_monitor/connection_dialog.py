@@ -23,12 +23,13 @@ from PySide6.QtWidgets import (
 from dmm_monitor.capabilities import MODELS, SERIAL_PROFILES, SerialSettings, validate_serial_settings
 from dmm_monitor.device_names import suggested_label
 from dmm_monitor.device_profiles import normalized_resource
+from dmm_monitor.gpib_diagnostics import gpib_adapter_hint
 from dmm_monitor.instruments import discover_resources, parse_identity, probe
-from dmm_monitor.transport import is_xe_usb, serial_port
+from dmm_monitor.transport import gpib_instrument, is_xe_usb, serial_port
 
 _INTERFACES = {
     "serial": ("Serial · RS-232 / USB CDC", "COM port", "COM3"),
-    "gpib": ("GPIB", "Address", "22 or GPIB0::22::INSTR"),
+    "gpib": ("GPIB · VISA / USB–GPIB adapter", "GPIB address", "22 or GPIB0::22::INSTR"),
     "usb": ("USB · VISA", "Resource", "USB0::0x0957::0x0607::MY12345678::INSTR"),
     "lan": ("LAN · TCP/IP", "Host or VISA", "192.168.1.10 or TCPIP0::dmm.local::inst0::INSTR"),
 }
@@ -69,7 +70,9 @@ def _interface(resource):
     if serial_port(resource):
         return "serial"
     prefix = resource.partition("::")[0].upper().rstrip("0123456789")
-    return {"GPIB": "gpib", "USB": "usb", "TCPIP": "lan"}.get(prefix)
+    if prefix == "GPIB":
+        return "gpib" if gpib_instrument(resource) else None
+    return {"USB": "usb", "TCPIP": "lan"}.get(prefix)
 
 
 def _lan_resource(text):
@@ -94,7 +97,7 @@ def _lan_resource(text):
     return text if match else f"TCPIP0::{host}::inst0::INSTR"
 
 
-def _address(interface, text):
+def _address(interface, text, boards=()):
     """Expand common shortcuts to the same addresses used by the registry."""
     if not text.isprintable():
         raise ValueError("Use a single-line address.")
@@ -102,16 +105,27 @@ def _address(interface, text):
         return port
     if interface == "gpib":
         if re.fullmatch(r"[0-9]{1,2}", text):
-            text = f"GPIB0::{text}::INSTR"
-        match = re.fullmatch(r"GPIB\d*::(\d{1,2})(?:::(\d{1,2}))?(?:::INSTR)?", text, re.I)
-        if match and all(int(part) <= 30 for part in match.groups(default="0")):
-            return text.upper()
+            if len(boards) > 1:
+                raise ValueError(
+                    f"Choose a bus by entering a full address, such as {boards[0]}::{text}::INSTR."
+                )
+            board = boards[0] if boards else "GPIB0"
+            text = f"{board}::{text}::INSTR"
+        if address := gpib_instrument(text):
+            return address
         raise ValueError("Enter a GPIB address from 0 to 30 or a full GPIB resource.")
     if interface == "usb" and re.fullmatch(r"USB\d*(?:::[^:\s]+)+::INSTR", text, re.I):
         return text
     if interface == "lan":
         return _lan_resource(text)
     raise ValueError(f"Enter a valid address, for example {_INTERFACES[interface][2]}.")
+
+
+def _discover_connections():
+    resources = discover_resources(include_gpib_interfaces=True)
+    if any(name.upper().startswith("GPIB") for name in resources):
+        return resources, ""
+    return resources, gpib_adapter_hint()
 
 
 def _identify(selection):
@@ -176,7 +190,8 @@ class ConnectionDialog(QDialog):
         self._existing_names = tuple(existing_names)
         self._original_label = label.strip() if editing else ""
         self._in_use = {normalized_resource(address) for address in in_use if address}
-        self._resources = self._available(resource_list)
+        self._resources, self._boards = self._available(resource_list)
+        self._gpib_hint = ""
         address = (saved.get("resource") or "").strip()
         if not _interface(address):
             address = next(iter(self._resources), "")
@@ -358,12 +373,16 @@ class ConnectionDialog(QDialog):
     def _available(self, resources):
         seen = self._in_use.copy()
         result = []
+        boards = set()
         for address in resources or ():
             key = normalized_resource(address)
-            if key not in seen and _interface(address):
+            kind = _interface(address)
+            if kind == "gpib" or re.fullmatch(r"GPIB[0-9]+::INTFC", key):
+                boards.add(key.partition("::")[0])
+            if key not in seen and kind:
                 result.append(serial_port(address) or address)
                 seen.add(key)
-        return result
+        return result, sorted(boards)
 
     def _change_interface(self):
         self._drafts[self._kind] = self.resource.currentText()
@@ -371,9 +390,8 @@ class ConnectionDialog(QDialog):
         self._show_interface()
 
     def _show_interface(self):
-        _, title, example = _INTERFACES[self._kind]
+        _, title, _ = _INTERFACES[self._kind]
         self.address_caption.setText(title)
-        self.resource.lineEdit().setPlaceholderText(example)
         self.serial_group.setVisible(self._kind == "serial")
         self._fill_resources(self._drafts.get(self._kind))
         self._invalidate()
@@ -381,6 +399,10 @@ class ConnectionDialog(QDialog):
         self.setFixedHeight(self.sizeHint().height())
 
     def _fill_resources(self, current):
+        example = _INTERFACES[self._kind][2]
+        if self._kind == "gpib" and self._boards:
+            example = ("22 or " if len(self._boards) == 1 else "") + self._boards[0] + "::22::INSTR"
+        self.resource.lineEdit().setPlaceholderText(example)
         addresses = [r for r in self._resources if _interface(r) == self._kind]
         with QSignalBlocker(self.resource):
             self.resource.clear()
@@ -396,7 +418,7 @@ class ConnectionDialog(QDialog):
             return None
         if normalized_resource(text) in self._in_use:
             raise ValueError("This address is already assigned to another instrument.")
-        resource = _address(self._kind, text)
+        resource = _address(self._kind, text, self._boards)
         if normalized_resource(resource) in self._in_use:
             raise ValueError("This address is already assigned to another instrument.")
         profile = serial = None
@@ -436,11 +458,25 @@ class ConnectionDialog(QDialog):
             return
         if self._testing:
             self._message("Waiting for the previous test to finish…")
+        elif not selection and self._kind == "gpib" and self._boards:
+            self._message(
+                f"VISA detected {', '.join(self._boards)}. Enter the meter's address.\n"
+                "Check the meter's GPIB interface and SCPI language."
+            )
+        elif not selection and self._kind == "gpib":
+            self._message(
+                self._gpib_hint
+                or "No GPIB bus listed. Check the adapter driver and VISA.\n"
+                "Click Refresh or enter the meter's address manually."
+            )
         elif not selection:
             self._message("Select an address or enter one manually.")
         else:
             self.test_button.setEnabled(True)
-            self._message("Test sends *IDN? to identify the instrument.")
+            if self._kind == "gpib":
+                self._message(f"Test sends *IDN? to {selection['resource']}.")
+            else:
+                self._message("Test sends *IDN? to identify the instrument.")
 
     def _update_add(self):
         label = self.name.text().strip()
@@ -464,25 +500,34 @@ class ConnectionDialog(QDialog):
     def _discover(self):
         self.refresh.setEnabled(False)
         self.refresh.setText("Searching…")
-        self._start(discover_resources, self._discovered)
+        self._start(_discover_connections, self._discovered)
 
     @Slot(int, object, str)
-    def _discovered(self, revision, resources, error):
+    def _discovered(self, revision, discovery, error):
         self.refresh.setText("Refresh")
         self.refresh.setEnabled(True)
         if self._closed:
             return
-        if not error:
-            self._resources = self._available(resources)
         current = self.resource.currentText()
         untouched = revision == self._revision and not self._testing and not self._tested
         if not error:
+            resources, self._gpib_hint = discovery
+            # A late bus discovery must never redirect a typed numeric
+            # address or change the target of an identification in flight.
+            if self._kind == "gpib" and re.fullmatch(r"[0-9]{1,2}", current.strip()):
+                try:
+                    current = _address("gpib", current.strip(), self._boards)
+                except ValueError:
+                    pass
+            self._resources, self._boards = self._available(resources)
             self._fill_resources(current if current or not untouched else None)
-        if untouched and not current:
+        if not self._testing and not self._tested and self._kind == "gpib" and not error:
+            self._invalidate()
+        elif untouched and not current:
             self._invalidate()
             if error:
                 self._message(f"Discovery failed. Enter the address manually.\n{error}", "#ffaf99")
-            elif not self.resource.count():
+            elif not self.resource.count() and self._kind != "gpib":
                 self._message("No free addresses found for this interface. Enter an address manually.")
 
     def _test(self):

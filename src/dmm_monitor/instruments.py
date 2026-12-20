@@ -123,8 +123,13 @@ def _handshake(resource, expected_model, serial_settings, *, probe_only):
                 return identity, model
             if port:
                 link.write("SYST:REM")
+            else:
+                link.enable_remote()
             meter = Instrument(link, identity, model, resource, bool(port))
-            cleanup.pop_all()  # The connected instrument takes ownership of the transport.
+            cleanup.pop_all()  # The meter now owns the transport, including failed setup.
+            cleanup.callback(meter.close)
+            meter.prepare_display()
+            cleanup.pop_all()
             return meter
     except Exception as exc:
         raise InstrumentError(f"{resource}: {exc}") from exc
@@ -148,5 +153,5 @@ def connect(
     expected_model: str | None = None,
     serial_settings: SerialSettings | None = None,
 ) -> Instrument:
-    """Identify a meter before enabling serial remote mode or starting acquisition."""
+    """Identify a meter before enabling remote mode or starting acquisition."""
     return _handshake(resource, expected_model, serial_settings, probe_only=False)

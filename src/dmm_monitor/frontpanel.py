@@ -7,6 +7,7 @@ from numbers import Real
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QButtonGroup,
     QColorDialog,
     QGridLayout,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from dmm_monitor.overview_table import OverviewTable, TrendControls
 from dmm_monitor.panel_controls import (
     _EMPTY_READING,
     DEVICE_COLORS,
@@ -28,6 +30,7 @@ from dmm_monitor.panel_controls import (
     _font,
     _label,
     _NumericLabel,
+    _reading_font,
     _reading_text,
     _StatusLabel,
     device_color,
@@ -119,6 +122,8 @@ class Panel(QWidget):
         self._make_header()
         self._make_readout(body)
         self._make_toolbar(body)
+        self.trend_controls = TrendControls()
+        body.addWidget(self.trend_controls)
         self._axis_note = _label("")
         self._axis_note.setAlignment(_LEFT)
         self._axis_note.setContentsMargins(14, 3, 0, 0)
@@ -138,7 +143,7 @@ class Panel(QWidget):
     def install_workspace(self, workspace):
         self.workspace = workspace
         self.layout().addWidget(workspace, 1)
-        self._update_visibility()
+        self._refresh_readout()
 
     def _layout_switch(self):
         self.layout_switch = QWidget()
@@ -151,7 +156,7 @@ class Panel(QWidget):
         row.setContentsMargins(3, 3, 3, 3)
         row.setSpacing(2)
         tips = (
-            "Show all channels with their latest readings and trends",
+            "Show connected instruments and open CSV files",
             "Show each signal in a separate lane on the same time axis",
             "Overlay signals with an independent Y scale for each one",
         )
@@ -209,7 +214,7 @@ class Panel(QWidget):
         body.addWidget(self._top)
         self.top_layout = QHBoxLayout(self._top)
         self.top_layout.setSpacing(0)
-        main = QVBoxLayout()
+        main = self.readout_layout = QVBoxLayout()
         main.setSpacing(0)
         caption = QHBoxLayout()
         caption.setSpacing(11)
@@ -238,11 +243,13 @@ class Panel(QWidget):
         digits.addWidget(self._unit)
         main.addLayout(digits, 2)
         self.top_layout.addLayout(main, 60)
-        divider = QLabel()
+        divider = self.divider = QLabel()
         divider.setObjectName("divider")
         divider.setFixedWidth(1)
         self.top_layout.addWidget(divider)
-        self.stats_grid = QGridLayout()
+        self.standard_stats = QWidget()
+        self.stats_grid = QGridLayout(self.standard_stats)
+        self.stats_grid.setContentsMargins(0, 0, 0, 0)
         self.stats_grid.setVerticalSpacing(0)
         self.stats_grid.setColumnStretch(1, 1)
         self._stat_values = []
@@ -260,7 +267,9 @@ class Panel(QWidget):
             self.stats_grid.addWidget(label, i, 0)
             self.stats_grid.addWidget(value, i, 1)
             self.stats_grid.addWidget(unit, i, 2)
-        self.top_layout.addLayout(self.stats_grid, 39)
+        self.top_layout.addWidget(self.standard_stats, 39)
+        self.overview_stats = OverviewTable()
+        self.top_layout.addWidget(self.overview_stats, 56)
         self._top.mouseDoubleClickEvent = lambda e: self.action.emit("configure")
 
     def _make_toolbar(self, body):
@@ -304,6 +313,10 @@ class Panel(QWidget):
         self._extra.setCursor(Qt.CursorShape.PointingHandCursor)
         self._extra.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         row.addWidget(self._extra, 2)
+        # Keep the plot and time selectors together when the table replaces
+        # the single statistic in the toolbar.
+        self._toolbar_space = QWidget()
+        row.addWidget(self._toolbar_space, 2)
         row.addWidget(self._bind("reset", Glyph("reset", "Reset chart and statistics")))
         row.addWidget(self._bind("fullscreen", Glyph("fullscreen", "Full screen  ·  F11")))
 
@@ -417,6 +430,7 @@ class Panel(QWidget):
         reading_unit: str | None = None,
         extra: Real | str | None = None,
         extra_label: str = "DEV",
+        extra_unit: str | None = None,
         spectrum: Spectrum | None = None,
         spectrum_unit: str | None = None,
         spectrum_base_units: bool = False,
@@ -439,11 +453,17 @@ class Panel(QWidget):
         extra_text = _reading_text(extra)
         if not plot_only:
             self._extra.setText(
-                f"{extra_label}   {extra_text} {unit}".strip() if extra_text != _EMPTY_READING else ""
+                f"{extra_label}   {extra_text} {extra_unit or unit}".strip()
+                if extra_text != _EMPTY_READING
+                else ""
             )
             self._extra.setEnabled(extra_text != _EMPTY_READING)
         self._plot.model = plot_model
         self._plot.unit = unit
+        if self._plot.spectrum is not spectrum and self._plot._spectrum_hover:
+            self._plot._spectrum_hover = None
+            if self._plot.underMouse():
+                QToolTip.hideText()
         self._plot.spectrum = spectrum
         self._plot.spectrum_series_rate = spectrum_series_rate
         self._plot.spectrum_limits = spectrum_limits
@@ -486,7 +506,7 @@ class Panel(QWidget):
                 self._tiles["type"].set_value(_MODE[name])
                 self._plot.setAccessibleName(_MODE[name])
                 self._axis_note.hide()
-                self._update_visibility()
+                self._refresh_readout()
         if span is not None and math.isfinite(span) and span >= 0:
             self._plot.span = span
             if span == 0:
@@ -529,6 +549,9 @@ class Panel(QWidget):
     def showing_channels(self):
         return self.mode == "chart" and self.workspace is not None
 
+    def _refresh_readout(self):
+        self._update_fonts(self.width(), self.height())
+
     def _update_visibility(self):
         xy = self.mode == "xy"
         channels = self.showing_channels
@@ -543,7 +566,12 @@ class Panel(QWidget):
         self._tiles["time"].setMaximumWidth(136 if xy else 156)
         self._tiles["tolerance"].setMaximumWidth(139)
         self._buttons["scale"].setVisible(self.mode == "shared" or (self.mode == "chart" and not channels))
-        self._extra.setVisible(not xy and (not channels or self.width() >= 710))
+        table = self.workspace is not None
+        self._toolbar_space.setVisible(table and not channels and not xy)
+        self._extra.setVisible(not xy and not table)
+        self.standard_stats.setVisible(not table)
+        self.overview_stats.setVisible(table)
+        self.overview_stats.set_guides_enabled(channels)
         self._buttons["reset"].setVisible(not xy)
         self._buttons["time"].setVisible(not xy or self.width() > 725)
         self._buttons["fullscreen"].setVisible(not (xy or channels) or self.width() > 600)
@@ -559,18 +587,29 @@ class Panel(QWidget):
             button.setFont(_font(12 if width < 600 else 14, True))
         pad = max(10, min(30, width // 39))
         size = max(16, min(32, width // 36, height // 25))
-        self.top_layout.setContentsMargins(pad, size // 2, pad, size // 2)
-        self.top_layout.setSpacing(pad)
+        table = self.workspace is not None
+        stacked = table and width < 820
+        direction = QBoxLayout.Direction
+        self.top_layout.setDirection(direction.TopToBottom if stacked else direction.LeftToRight)
+        self.readout_layout.setDirection(direction.LeftToRight if stacked else direction.TopToBottom)
+        self.divider.setVisible(not stacked)
+        margin = 4 if stacked else size // 2
+        self.top_layout.setContentsMargins(pad, margin, pad, margin)
+        self.top_layout.setSpacing(4 if stacked else pad)
+        self.top_layout.setStretch(0, 22 if stacked else (44 if table else 60))
         self.stats_grid.setHorizontalSpacing(max(4, pad // 2))
-        self._top.setFixedHeight(round(size * 5.25))
+        top_height = round(size * 5.25)
+        if table:
+            top_height = min(196, max(152, width // 4)) if stacked else max(132, round(size * 5.8))
+        self._top.setFixedHeight(top_height)
         self._reading.set_max_pixels(round(size * 2.66))
-        self._unit.setFont(_font(round(size * 1.35), True, "Bahnschrift"))
+        self._unit.setFont(_reading_font(round(size * 1.35)))
         self.instrument.setFont(_font(size, True))
         self.function.setFont(_font(round(size * 0.8), True))
         for value, stat, unit in zip(self._stat_values, self.stat_names, self.stat_units):
             value.set_max_pixels(size)
             stat.setFont(_font(max(10, round(size * 0.75)), True, "Bahnschrift"))
-            unit.setFont(_font(max(10, round(size * 0.8)), True, "Bahnschrift"))
+            unit.setFont(_reading_font(max(10, round(size * 0.8))))
         for key, button in self._tiles.items():
             button.setFont(_font(max(12, min(17, width // 57)), True))
             if key in ("time", "scale"):

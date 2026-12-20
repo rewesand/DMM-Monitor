@@ -1,12 +1,11 @@
-"""Selectable signal overview and the common time-axis comparison workspace."""
+"""Read-only signal overview and the common time-axis comparison workspace."""
 
 import math
-import re
 from bisect import bisect_left, bisect_right
 from operator import itemgetter
 
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QFontMetricsF, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractButton,
     QComboBox,
@@ -22,12 +21,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from dmm_monitor.panel_controls import _font
-from dmm_monitor.plots import MeasurementPlot
+from dmm_monitor.panel_controls import _fit_number, _font, _reading_font, _reading_html
 from dmm_monitor.trace_canvas import TraceCanvas
+from dmm_monitor.trace_guides import _plot_runs, draw_background, draw_foreground
 
 _STYLE = """
-QWidget#traceWorkspace, QWidget#traceTiles, QScrollArea { background: #0b1421; }
+QWidget#traceWorkspace, QWidget#traceTiles, QScrollArea { background: #000000; }
 QWidget#traceEditor { background: #101c2a; border-top: 1px solid #2d4155; }
 QLabel { color: #a7bed1; background: transparent; }
 QComboBox {
@@ -39,25 +38,6 @@ QComboBox QAbstractItemView { background: #142438; color: #edf5ff; }
 """
 _LEFT = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
 _RIGHT = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-
-
-def _fit_number(text, size, width, device):
-    """Keep every digit and the unit, sacrificing grouping first on narrow cells."""
-    font = _font(size, family="Consolas")
-    available = max(1, width - 2)
-    while (advance := QFontMetricsF(font, device).horizontalAdvance(text)) > available:
-        if font.pixelSize() == 14:
-            compact = re.sub(r"(?<=\d)\s+(?=\d)", "", text)
-            if text != compact:
-                text = compact
-                continue
-        if font.pixelSize() <= 11:
-            # Some fallback fonts ignore QFont.stretch. Fit their glyphs explicitly.
-            return font, text, available / advance
-        font.setPixelSize(
-            max(14 if font.pixelSize() > 14 else 11, int(font.pixelSize() * available / advance))
-        )
-    return font, text, 1
 
 
 def _text(painter, rect, text, size, color, *, number=False):
@@ -81,38 +61,35 @@ def _spark_lines(points, breaks, limits, area):
     """Keep extrema in each column and leave acquisition pauses unconnected."""
     left, right = limits
     if not points or right <= left:
-        return ()
+        return (), None
     start = bisect_left(points, left, key=itemgetter(0))
     stop = bisect_right(points, right, key=itemgetter(0))
     if start >= stop:
-        return ()
+        return (), None
     visible = points[start:stop] if start or stop < len(points) else points
-    runs = [
-        MeasurementPlot._envelope(run, left, right, max(1, int(area.width())))
-        for run in MeasurementPlot._trace_runs(visible, breaks)
-    ]
+    runs = _plot_runs(visible, breaks, limits, area)
     low = min(y for run in runs for _, y in run)
     high = max(y for run in runs for _, y in run)
     sx = area.width() / (right - left)
     sy = area.height() / (high - low) if high > low else 0
     middle = low + (high - low) / 2
     cx, cy = area.left(), area.center().y()
-    return tuple(
-        QPolygonF([QPointF(cx + (x - left) * sx, cy - (y - middle) * sy) for x, y in run]) for run in runs
-    )
+
+    def project(x, y, offset=0.0):
+        return QPointF(cx + (x - left) * sx, cy - ((y - middle) + offset) * sy)
+
+    return tuple(QPolygonF([project(x, y) for x, y in run]) for run in runs), project
 
 
-class _Tile(QAbstractButton):
+class _Tile(QWidget):
     def __init__(self, parent):
         super().__init__(parent)
-        self.setCheckable(True)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._geometry = None
-        self.trace = None
+        self.release()
 
     def release(self):
         self.trace = self._geometry = None
         self._lines = ()
+        self._project = None
 
     def set_trace(self, trace, limits):
         old = self.trace
@@ -122,13 +99,18 @@ class _Tile(QAbstractButton):
             or old.breaks != trace.breaks
             or self.limits != limits
         ):
-            self._geometry = None
-        if old is None or old.label != trace.label or old.value != trace.value:
+            self.release()
+        if (
+            old is None
+            or old.label != trace.label
+            or old.value != trace.value
+            or old.annotation != trace.annotation
+        ):
             self.setAccessibleName(trace.label)
-            self.setAccessibleDescription(trace.value)
-            self.setToolTip(f"{trace.label} · {trace.value}\nCtrl+click to select only this signal")
+            description = "\n".join(filter(None, (trace.value, trace.annotation)))
+            self.setAccessibleDescription(description)
+            self.setToolTip(_reading_html(f"{trace.label} · {description}"))
         self.trace, self.limits = trace, limits
-        self.setChecked(trace.selected)
         self.update()
 
     def paintEvent(self, event):
@@ -139,33 +121,18 @@ class _Tile(QAbstractButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        edge = ink if trace.selected else QColor("#294055")
-        if self.hasFocus() or self.underMouse():
-            edge = QColor("#b3e8ec")
-        painter.setPen(QPen(edge, 2 if self.hasFocus() else 1))
-        painter.setBrush(QColor("#193149" if self.underMouse() else "#111f2e"))
-        painter.drawRoundedRect(rect, 6, 6)
-        if trace.selected:
-            tint = QColor(ink)
-            tint.setAlpha(23)
-            painter.setBrush(tint)
-            painter.drawRoundedRect(rect, 6, 6)
+        painter.fillRect(self.rect(), Qt.GlobalColor.black)
 
         contents = rect.adjusted(9, 6, -9, -6)
         size = min(32, max(16, int(contents.height() * 0.26)))
         line = min(22, max(16, size))
         title = QRectF(contents.left(), contents.top(), contents.width(), line)
-        mark = QRectF(title.left(), title.center().y() - 5, 10, 10)
-        painter.setPen(QPen(ink, 1.4))
-        painter.setBrush(ink if trace.selected else Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(mark, 2, 2)
-        title = title.adjusted(17, 0, 0, 0)
         name = trace.label
         font_size = min(15, line - 4)
         if title.width() > 225 and trace.function:
             badge = QRectF(title.right() - 69, title.top(), 69, title.height())
             painter.setFont(_font(12, True))
-            painter.setPen(ink if trace.selected else QColor("#9db2c5"))
+            painter.setPen(ink)
             painter.drawText(badge, _RIGHT, trace.function)
             title.adjust(0, 0, -76, 0)
         if (
@@ -178,21 +145,13 @@ class _Tile(QAbstractButton):
         value = QRectF(contents.left(), title.bottom() + 1, contents.width(), size + 7)
         _text(painter, value, trace.value, size, "#edf5ff", number=True)
         area = contents.adjusted(0, value.bottom() - contents.top() + 5, 0, -3)
-        if not trace.selected:
-            ink = QColor("#72acc5")
         if not trace.points:
-            if area.height() > 26:
+            if trace.annotation:
+                draw_foreground(painter, area, None, trace, ())
+            elif area.height() > 26:
                 painter.setFont(_font(14))
                 painter.setPen(QColor("#9ebacd"))
-                hint = "Disconnected" if trace.offline else "No data"
-                painter.drawText(area, Qt.AlignmentFlag.AlignCenter, hint)
-                if trace.offline and area.height() > 95 and area.width() > 290:
-                    painter.setFont(_font(12))
-                    painter.drawText(
-                        area.translated(0, 24),
-                        Qt.AlignmentFlag.AlignCenter,
-                        "Connect a meter or open a CSV file (Ctrl+O)",
-                    )
+                painter.drawText(area, Qt.AlignmentFlag.AlignCenter, "No data")
             return
         if area.height() > 100:
             area.adjust(0, 9, 0, -9)
@@ -205,31 +164,22 @@ class _Tile(QAbstractButton):
         painter.setPen(QPen(QColor("#294057"), 1))
         painter.drawLine(QPointF(area.left(), area.center().y()), QPointF(area.right(), area.center().y()))
         if area != self._geometry:
-            self._lines = _spark_lines(trace.points, trace.breaks, self.limits, area)
+            self._lines, self._project = _spark_lines(trace.points, trace.breaks, self.limits, area)
             self._geometry = area
+        trend = draw_background(painter, area, self.limits, self._project, trace)
         for vertices in self._lines:
             if len(vertices) == 1:
                 painter.setBrush(ink)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.drawEllipse(vertices[0], 2.2, 2.2)
             else:
-                if len(vertices) <= 96:
-                    fill = QPolygonF(vertices)
-                    fill.append(QPointF(vertices.last().x(), area.bottom() + 2))
-                    fill.append(QPointF(vertices.first().x(), area.bottom() + 2))
-                    tint = QColor(ink)
-                    tint.setAlpha(24)
-                    painter.setBrush(tint)
-                    painter.setPen(Qt.PenStyle.NoPen)
-                    painter.drawPolygon(fill)
                 painter.setPen(QPen(ink, 1.4 if len(vertices) <= 96 else 0))
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing, len(vertices) <= 96)
                 painter.drawPolyline(vertices)
+        draw_foreground(painter, area, self._project, trace, trend)
 
 
 class _Overview(QWidget):
-    signal_toggled = Signal(object)
-
     def __init__(self):
         super().__init__()
         self.setObjectName("traceTiles")
@@ -244,7 +194,6 @@ class _Overview(QWidget):
                 tile = previous.pop(key, None)
                 if tile is None:
                     tile = _Tile(self)
-                    tile.clicked.connect(lambda checked=False, k=key: self.signal_toggled.emit(k))
                     tile.show()
                 self.tiles[key] = tile
             for tile in previous.values():
@@ -332,6 +281,7 @@ class _Row:
         self.name.clicked.connect(lambda: workspace.focus_requested.emit(self.trace.key))
         self.origin = _label(parent)
         self.origin.setFixedHeight(16)
+        self.origin.setFont(_reading_font(12))
         self.reading = _Reading(parent)
         self.reading.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self.reading.setTextFormat(Qt.TextFormat.PlainText)
@@ -351,7 +301,7 @@ class _Row:
         self.number.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.number.setFixedWidth(35)
         self.number.setAlignment(_RIGHT)
-        self.number.setFont(_font(13, family="Consolas"))
+        self.number.setFont(_reading_font(13))
         self.adjust = QWidget(parent)
         layout = QHBoxLayout(self.adjust)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -366,7 +316,7 @@ class _Row:
         value = self.trace.value if cursor is None else self.trace.value_at(cursor)
         if value != self.reading.text():
             self.reading.setText(value)
-            self.reading.setToolTip(value)
+            self.reading.setToolTip(_reading_html(value))
 
     def refresh(self, trace):
         old, self.trace = self.trace, trace
@@ -387,7 +337,7 @@ class _Row:
             )
         self.name.update()
         self.origin.setText("0 = " + trace.origin_label)
-        self.origin.setToolTip(self.origin.text())
+        self.origin.setToolTip(_reading_html(self.origin.text()))
         changed = old is None or old.key != trace.key
         if changed:
             self.scale.hidePopup()
@@ -421,7 +371,6 @@ def _scroll(widget):
 
 
 class TraceWorkspace(QWidget):
-    signal_toggled = Signal(object)
     focus_requested = Signal(object)
     scale_requested = Signal(object, object)
     offset_requested = Signal(object, float)
@@ -443,7 +392,6 @@ class TraceWorkspace(QWidget):
         self.empty.setWordWrap(True)
         self.stack.addWidget(self.empty)
         self.overview = _Overview()
-        self.overview.signal_toggled.connect(self.signal_toggled)
         self.grid_scroll = _scroll(self.overview)
         self.stack.addWidget(self.grid_scroll)
 
@@ -549,26 +497,31 @@ class TraceWorkspace(QWidget):
         for row in self._visible_rows:
             row.update_value(cursor)
 
-    def set_traces(self, traces, mode, limits):
+    def set_traces(self, traces, mode, limits, *, follow_active=False):
         # Hidden pages keep their widgets, never the old recording object.
         if self.mode == "overview" and mode != "overview":
             for tile in self.overview.tiles.values():
                 tile.release()
         self.mode = mode
-        self.selected = tuple(t for t in traces if t.selected)
+        traces = tuple(traces)
+        self.selected = tuple(t for t in traces if t.selected and (mode != "overview" or not t.offline))
         if (mode == "overview" or not self.selected) and self._visible_rows:
             self._layout_rows(0, False, False)
             self.canvas.set_traces((), "lanes", (0, 1))
-        if not traces or (mode != "overview" and not self.selected):
+        if not self.selected:
             self.overview.set_traces((), limits)
-            self.empty.setText(
-                "Select signals in Overview to compare them."
-                if traces
-                else "Add an instrument or open a CSV file (Ctrl+O)."
-            )
+            if not traces:
+                hint = "Add an instrument or open a CSV file (Ctrl+O)."
+            elif follow_active:
+                hint = "No channels to display for this instrument. Select another card or choose All."
+            elif mode == "overview" and all(t.offline for t in traces):
+                hint = "Reconnect an instrument or open a CSV file (Ctrl+O)."
+            else:
+                hint = "In Instruments, choose All or select a signal to display."
+            self.empty.setText(hint)
             self.stack.setCurrentWidget(self.empty)
         elif mode == "overview":
-            self.overview.set_traces(traces, limits)
+            self.overview.set_traces(self.selected, limits)
             self.stack.setCurrentWidget(self.grid_scroll)
         else:
             self.stack.setCurrentWidget(self.details)

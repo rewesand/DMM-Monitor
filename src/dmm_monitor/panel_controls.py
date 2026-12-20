@@ -1,10 +1,12 @@
 """Stable, tabular readings and vector controls for the instrument workspace."""
 
 import math
+import re
+from html import escape
 from numbers import Real
 
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
@@ -17,6 +19,7 @@ from dmm_monitor.readout import (
 
 _MUTED = "#95b8c5"
 _EMPTY_READING = "--.--- --- -"
+_READING_FAMILIES = ("Bahnschrift", "Segoe UI", "DejaVu Sans", "sans-serif")
 DEVICE_COLORS = ("#00ff00", "#ffe34a", "#ff76ae", "#83ceff")
 
 
@@ -32,6 +35,42 @@ def _font(size: int, bold: bool = False, family: str = "Segoe UI") -> QFont:
     if bold:
         font.setWeight(QFont.Weight.DemiBold)
     return font
+
+
+def _reading_font(size: int) -> QFont:
+    """Regular Bahnschrift with tabular digits so live readings stay aligned."""
+    font = _font(size, family=_READING_FAMILIES[0])
+    font.setFamilies(_READING_FAMILIES)
+    font.setFeature(QFont.Tag.fromString("tnum"), 1)
+    font.setWeight(QFont.Weight.Normal)
+    return font
+
+
+def _reading_html(text: str) -> str:
+    """Style measurement tooltips and reports without interpreting user labels as markup."""
+    if not text:
+        return ""
+    families = ", ".join(_READING_FAMILIES)
+    return f'<pre style="font-family: {families}; font-weight: normal">{escape(text)}</pre>'
+
+
+def _fit_number(text, size, width, device):
+    """Keep every digit and the unit, sacrificing grouping first on narrow cells."""
+    font = _reading_font(size)
+    available = max(1, width - 2)
+    while (advance := QFontMetricsF(font, device).horizontalAdvance(text)) > available:
+        if font.pixelSize() == 14:
+            compact = re.sub(r"(?<=\d)\s+(?=\d)", "", text)
+            if text != compact:
+                text = compact
+                continue
+        if font.pixelSize() <= 11:
+            # Some fallback fonts ignore QFont.stretch. Fit their glyphs explicitly.
+            return font, text, available / advance
+        font.setPixelSize(
+            max(14 if font.pixelSize() > 14 else 11, int(font.pixelSize() * available / advance))
+        )
+    return font, text, 1
 
 
 def _label(text: str, role: str = "label") -> QLabel:
@@ -66,12 +105,11 @@ class _NumericLabel(QLabel):
             self._fit_font()
 
     def _fit_font(self) -> None:
-        font = _font(self._max_pixels, bold=True, family="Segoe UI")
-        font.setWeight(QFont.Weight.Bold)
-        font.setFeature(QFont.Tag.fromString("tnum"), 1)
-        font.setKerning(False)
+        font = _reading_font(self._max_pixels)
         available = max(1, self.contentsRect().width() - 2)
-        while font.pixelSize() > 8 and QFontMetrics(font).horizontalAdvance(self._template) > available:
+        while (
+            font.pixelSize() > 8 and QFontMetricsF(font, self).horizontalAdvance(self._template) > available
+        ):
             font.setPixelSize(font.pixelSize() - 1)
         if self.font() != font:
             self.setFont(font)
@@ -84,17 +122,25 @@ class _NumericLabel(QLabel):
         sign = text[0] if text and text[0] in "+-" and text != _EMPTY_READING else ""
         digits = text[1:] if sign else text
         template = "-" + digits
-        available = self.contentsRect().width() - 2
-        while font.pixelSize() > 7 and QFontMetrics(font).horizontalAdvance(template) > available:
+        area = QRectF(self.contentsRect())
+        available = max(1, area.width() - 2)
+        while (
+            width := QFontMetricsF(font, self).horizontalAdvance(template)
+        ) > available and font.pixelSize() > 10:
             font.setPixelSize(font.pixelSize() - 1)
         painter = QPainter(self)
+        if width > available:
+            # Even a long signed reading must retain its last digit in a narrow cell.
+            scale = available / width
+            painter.scale(scale, 1)
+            area.setWidth(area.width() / scale)
         painter.setFont(font)
         painter.setPen(self.palette().windowText().color())
         # Draw signs independently so subpixel positioning never moves the digits.
-        painter.drawText(self.contentsRect(), self.alignment(), digits)
+        painter.drawText(area, self.alignment(), digits)
         if sign:
-            width = QFontMetrics(font).horizontalAdvance(digits)
-            painter.drawText(self.contentsRect().adjusted(0, 0, -width, 0), self.alignment(), sign)
+            width = QFontMetricsF(font, self).horizontalAdvance(digits)
+            painter.drawText(area.adjusted(0, 0, -width, 0), self.alignment(), sign)
         painter.end()
 
 

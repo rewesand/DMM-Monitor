@@ -80,9 +80,10 @@ def test_lane_click_drag_and_shared_cursor_keys(canvas):
     start = QPoint(mid.x(), round(canvas.lane_center(traces[1].key)))
     QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=start)
     assert positions == [5]
-    assert focus == [traces[1].key]
+    assert not focus
     QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=QPoint(canvas.width() - 1, mid.y()))
     assert positions[-1] == 8
+    assert not focus
     QTest.keyClick(canvas, Qt.Key.Key_Left)
     assert 5 < positions[-1] < 8
     QTest.keyClick(canvas, Qt.Key.Key_Home)
@@ -95,7 +96,25 @@ def test_lane_click_drag_and_shared_cursor_keys(canvas):
     assert positions[-1] is canvas.cursor_time is None
 
 
-def test_overlay_picks_the_visible_segment_instead_of_the_closest_sample(canvas):
+@pytest.mark.parametrize("count", [2, 8])
+def test_left_lane_label_selects_a_channel_without_moving_the_cursor(canvas, count):
+    channels = [trace(i) for i in range(count)]
+    canvas.set_traces(channels, "lanes", (0, 10))
+    canvas.set_cursor(4)
+    focus, positions = [], []
+    canvas.focus_requested.connect(focus.append)
+    canvas.cursor_changed.connect(positions.append)
+    band = canvas._band(count - 1)
+    label = QPoint(round(band.left() / 2), round(band.top() + 10))
+    QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=label)
+    assert focus == [channels[-1].key]
+    assert not positions and canvas.cursor_time == 4
+    QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(canvas.width() - 2, label.y()))
+    assert focus == [channels[-1].key]
+    assert not positions
+
+
+def test_overlay_click_on_a_visible_segment_only_moves_the_cursor(canvas):
     slope = trace(1, points=((1, 21), (9, 17)), center=20, per_div=2, offset=0.5)
     flat = trace(points=((0, 0.6), (10, 0.6)))
     canvas.set_traces((flat, slope), "overlay", (0, 10))
@@ -103,14 +122,14 @@ def test_overlay_picks_the_visible_segment_instead_of_the_closest_sample(canvas)
     canvas.focus_requested.connect(focus.append)
     mid = canvas.plot_rect().center().toPoint()
     QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=mid)
-    assert focus == [slope.key]
+    assert not focus
     assert canvas.cursor_time == 5
     QTest.mouseClick(canvas, Qt.MouseButton.RightButton, pos=mid)
     assert canvas.cursor_time is None
 
 
 @pytest.mark.parametrize("mode", ["lanes", "overlay"])
-def test_breaks_are_blank_and_unclickable_in_overlay(canvas, mode):
+def test_click_inside_a_gap_only_moves_the_cursor(canvas, mode):
     paused = trace(points=((0, 0), (2, 0), (8, 0), (10, 0)), breaks=(8,))
     canvas.set_traces((paused,), mode, (1, 9))
     box = canvas.plot_rect()
@@ -121,7 +140,7 @@ def test_breaks_are_blank_and_unclickable_in_overlay(canvas, mode):
     focus = []
     canvas.focus_requested.connect(focus.append)
     QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=box.center().toPoint())
-    assert focus == ([] if mode == "overlay" else [paused.key])
+    assert not focus
     assert canvas.cursor_time == 5
     canvas.grab()
     paused.point_at.assert_called_with(5)
@@ -140,8 +159,10 @@ def test_cursor_survives_view_changes_and_expires_as_the_time_window_advances(ca
     assert notifications == [None]
 
 
-def test_dense_readings_follow_cursor_and_focused_trace_paints_last(canvas):
-    channels = tuple(trace(i) for i in range(20))
+def test_dense_readings_follow_cursor_and_unfocused_lines_keep_their_color(canvas):
+    channels = tuple(trace(i, offset=1.5 - i * 3 / 19) for i in range(20))
+    channels[0].focused = False
+    channels[-1].focused = True
     canvas.set_traces(channels, "lanes", (0, 10))
     assert canvas.minimumHeight() >= 20 * 28
     assert canvas.lane_center(channels[-1].key) > canvas.lane_center(channels[0].key)
@@ -153,8 +174,8 @@ def test_dense_readings_follow_cursor_and_focused_trace_paints_last(canvas):
     canvas.set_traces(channels, "overlay", (0, 10))
     assert canvas.lane_center(channels[0].key) is None
     assert canvas.minimumHeight() < 200
-    mid = canvas.plot_rect().center()
-    assert green_near(canvas.grab().toImage(), mid.x(), mid.y())
+    box = canvas.plot_rect()
+    assert green_near(canvas.grab().toImage(), box.center().x(), box.center().y() - 1.5 * box.height() / 4)
 
 
 def test_large_trace_cursor_uses_original_sample_and_reuses_cached_curve(canvas):

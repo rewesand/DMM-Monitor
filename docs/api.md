@@ -66,6 +66,8 @@ Track a separate cursor for each instrument and session. Read the remaining samp
 
 ## Timestamp conventions
 
+For fast 34401A GPIB DCV acquisition, the status response and recording JSON include `timestamp_source` set to `read_batch_estimated`, `batch_size` (up to 32) and `trigger_delay_s` set to zero. The meter returns a list of values without individual timestamps. For a batch of N readings, the host estimates the start time of zero-based reading i as the request start plus i/N of the request duration. Both `timestamp` and `elapsed_s` use this estimate. The `instrument_time` field remains null. A final short batch respects the requested count. Pause and stop take effect after the current response.
+
 Starting with 0.3.2, a single blocking `READ?` uses the host time immediately before the request. The JSON sidecar marks this with `timestamp_source` set to `read_requested`. Packet-based scans and timer batches use `packet_received`. Their individual offsets are given by instrument time and the scan epoch. A receipt timestamp can apply to several samples. These estimates are subject to scheduling and transport latency.
 
 ## Read the latest samples

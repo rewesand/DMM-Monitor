@@ -172,7 +172,7 @@ class InstrumentDockTests(MeterGuiTestCase):
         self.wait_for(
             lambda: self.window.phase == "ready" and self.rack.actions["stop"].text() == "Start", "stop"
         )
-        self.click("stop")
+        self.click("start")
         self.wait_for(
             lambda: self.window.phase == "running" and self.window.engine_session != paused["session_id"],
             "new acquisition",

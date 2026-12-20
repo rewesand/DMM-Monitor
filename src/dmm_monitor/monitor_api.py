@@ -47,6 +47,9 @@ def _status(window):
         if saved.get("serial_settings") is not None:
             saved["serial_settings"] = asdict(saved["serial_settings"])
         result.update(multi_device=True, device_id=window.device_id, saved_connection=saved)
+    if session.metadata.get("timestamp_source") == "read_batch_estimated":
+        for field in ("timestamp_source", "batch_size", "trigger_delay_s"):
+            result[field] = session.metadata.get(field)
     return result
 
 

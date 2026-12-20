@@ -37,6 +37,19 @@ class MonitorApiTests(unittest.TestCase):
         actual = MeasurementSettings("VOLT:DC", 10.0, 10.0, True, True)
         self.window.receive("started", (None, "session1", {None: actual}, self.window.current))
 
+    def test_batch_timing_is_reported_without_polluting_saved_settings(self):
+        self.call("POST", "connect", resource="GPIB0::22::INSTR", model="34401A")
+        self.window.receive("connected", ("HEWLETT-PACKARD,34401A,0,11-5-3", "34401A", {}, {}))
+        actual = MeasurementSettings("VOLT:DC", 0.1, 0.02, False, True)
+        timing = dict(timestamp_source="read_batch_estimated", batch_size=32, trigger_delay_s=0.0)
+        self.window.receive("started", (None, "batch", {None: actual}, self.window.current, timing))
+        state = self.call("GET", "status")
+        for key, value in timing.items():
+            self.assertEqual(state[key], value)
+            self.assertNotIn(key, state["config"])
+        self.window.receive("started", (None, "single", {None: actual}, self.window.current))
+        self.assertNotIn("batch_size", self.call("GET", "status"))
+
     def test_api_uses_live_readback_and_invalidates_old_cursor(self):
         self.begin()
         for i in range(5):

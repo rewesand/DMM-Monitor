@@ -36,17 +36,30 @@ QWidget#signalBar QPushButton {
 QWidget#signalBar QPushButton:hover, QWidget#signalBar QPushButton:focus {
     background: #1b3548; border-color: #65f0d7;
 }
-QWidget#signalBar QPushButton#compare {background: #65e9ce; border: 1px solid #65e9ce; color: #09171d;}
-QWidget#signalBar QPushButton#compare:hover, QWidget#signalBar QPushButton#compare:focus {
+QWidget#signalBar QPushButton:checked {
+    background: #65e9ce; border-color: #65e9ce; color: #09171d;
+}
+QWidget#signalBar QPushButton:checked:focus, QWidget#signalBar QPushButton:checked:hover {
     background: #89ffe5; border-color: white;
 }
-QWidget#signalBar QPushButton:pressed, QWidget#signalBar QPushButton#compare:pressed {
+QWidget#signalBar QPushButton:pressed {
     background: #2c5361; color: white;
 }
-QWidget#signalBar QPushButton:disabled, QWidget#signalBar QPushButton#compare:disabled {
+QWidget#signalBar QPushButton:disabled {
     background: #0c1926; color: #718ea1; border-color: #294055;
 }
+QWidget#signalBar QPushButton:checked:disabled {
+    background: #193c3c; color: #9dc7c2; border-color: #477673;
+}
 """
+# At narrow widths the buttons share the available space in proportion to these widths.
+_BAR_BUTTONS = (
+    ("hold", "pause", "Pause", 137),
+    ("start", "play", "Start", 137),
+    ("link", "link", "Reconnect", 155),
+    ("stop", "stop", "Stop", 98),
+    ("record", "record", "Record", 154),
+)
 _MENU = (
     ("configure", "Measurement settings…"),
     ("stop", "Stop"),
@@ -62,77 +75,75 @@ _MENU = (
 )
 
 
+class _ActiveOnlyButton(QPushButton):
+    def nextCheckState(self):
+        # Reapplying this preset never turns it off. Only a new selection does.
+        self.setChecked(True)
+
+
 class _SignalBar(QWidget):
     """Selection shortcuts affect only the plots. The controller owns the selection."""
 
     preset = Signal(str)
-    layout_requested = Signal(str)
 
     def __init__(self):
         super().__init__()
         self.setObjectName("signalBar")
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self._state = None
-        column = QVBoxLayout(self)
-        summary = QHBoxLayout()
+        row = QHBoxLayout(self)
         self.caption = QLabel("On chart")
         self.caption.setStyleSheet(f"color: {INK};")
-        summary.addWidget(self.caption)
+        row.addWidget(self.caption)
         self.count = QLabel()
         self.count.setStyleSheet(f"color: {MINT};")
-        summary.addWidget(self.count)
-        summary.addStretch()
-        self.compare = self._button("Compare")
-        self.compare.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.compare.setObjectName("compare")
-        self.compare.clicked.connect(lambda: self.layout_requested.emit(self._target))
-        summary.addWidget(self.compare)
-        column.addLayout(summary)
-        choices = QHBoxLayout()
+        row.addWidget(self.count)
         self.presets = {}
         for key, text, width in (
             ("all", "All", 2),
             ("active", "Active only", 5),
             ("first10", "First 10", 4),
         ):
-            button = self._button(text)
+            button = _ActiveOnlyButton(text) if key == "active" else QPushButton(text)
+            button.setCheckable(key == "active")
+            button.setAutoDefault(False)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             button.clicked.connect(lambda checked=False, k=key: self.preset.emit(k))
             self.presets[key] = button
-            choices.addWidget(button, width)
-        self.presets["active"].setToolTip("Show only the active instrument’s channels")
-        column.addLayout(choices)
+            row.addWidget(button, width)
         self.hide()
 
-    @staticmethod
-    def _button(text):
-        button = QPushButton(text)
-        button.setAutoDefault(False)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        return button
-
-    def sync(self, mode, selected, total, has_active):
-        state = mode, selected, total, has_active
-        if self._state == state:
+    def sync(self, selected, total, has_active, active_name, follow_active):
+        active = self.presets["active"]
+        state = selected, total, has_active, active_name, follow_active
+        if self._state == state and active.isChecked() == follow_active:
             return
         self._state = state
-        self.setVisible(bool(mode and total))
+        self.setVisible(bool(total))
         self.count.setText(f"{selected} of {total}")
-        self.presets["active"].setEnabled(has_active)
-        self._target = "lanes" if mode == "overview" else "overview"
-        compare = self._target == "lanes"
-        self.compare.setText(f"Compare {selected}" if compare else "Overview")
-        self.compare.setEnabled(bool(selected) or not compare)
+        active.setEnabled(has_active)
+        active.setChecked(follow_active)
+        if follow_active:
+            hint = (
+                f"Following {active_name}. Select another instrument to show only its channels.\n"
+                "To stop following, choose All or First 10, or change a channel checkbox."
+            )
+        else:
+            hint = f"Show only channels from {active_name} and follow the active instrument as it changes."
+        if not has_active:
+            hint = f"No channels are available for the active instrument in this view.\n{hint}"
+        active.setToolTip(hint)
+        active.setAccessibleDescription(hint)
 
     def rescale(self, px):
         self.layout().setContentsMargins(px(13), 0, px(10), px(12))
         self.layout().setSpacing(px(7))
         self.caption.setFont(_font(px(19), True))
         self.count.setFont(_font(px(19), True))
-        self.compare.setFixedWidth(px(162))
-        for button in (self.compare, *self.presets.values()):
+        for button in self.presets.values():
             button.setFixedHeight(max(27, px(36)))
-            button.setFont(_font(max(13, px(17)), button is self.compare))
+            button.setFont(_font(max(13, px(17))))
 
 
 class InstrumentDock(QDockWidget):
@@ -142,7 +153,6 @@ class InstrumentDock(QDockWidget):
     signal_toggled = Signal(object)
     channel_rename_requested = Signal(object)
     signal_preset = Signal(str)
-    layout_requested = Signal(str)
 
     def __init__(self, parent):
         super().__init__("Instruments", parent)
@@ -191,7 +201,6 @@ class InstrumentDock(QDockWidget):
         root.addWidget(self.header)
         self.signal_bar = _SignalBar()
         self.signal_bar.preset.connect(self.signal_preset)
-        self.signal_bar.layout_requested.connect(self.layout_requested)
         root.addWidget(self.signal_bar)
 
         self.scroll = QScrollArea()
@@ -230,10 +239,15 @@ class InstrumentDock(QDockWidget):
         self.grid.setColumnStretch(1, 1)
         column.addLayout(self.grid)
         self.bar = QHBoxLayout()
-        self.bar.addWidget(self._button("hold", "pause", "Pause"))
-        self.bar.addWidget(self._button("start", "play", "Start"))
-        self.bar.addWidget(self._button("link", "link", "Reconnect"))
-        self.bar.addWidget(self._button("record", "record", "Record"))
+        for key, symbol, label, width in _BAR_BUTTONS:
+            button = self._button(key, symbol, label)
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            self.bar.addWidget(button, width)
+        stop = self.buttons["stop"]
+        stop.setAccessibleName("Stop measurements")
+        stop.setToolTip("Stop measurements and CSV recording. Keep the instrument connected.")
+        stop.setAccessibleDescription(stop.toolTip())
+        self.buttons["start"].setToolTip("Start a new measurement series.")
         self.bar.addStretch()
         more = self._button("more", "more", "", "More instrument actions")
         self.bar.addWidget(more)
@@ -244,33 +258,58 @@ class InstrumentDock(QDockWidget):
                 menu.addSeparator()
                 continue
             key, text = option
-            self.actions[key] = menu.addAction(text, lambda checked=False, k=key: self.action.emit(k))
+            if key == "stop":
+                self.actions[key] = menu.addAction(text, self._measurement_menu_clicked)
+            else:
+                self.actions[key] = menu.addAction(text, lambda checked=False, k=key: self.action.emit(k))
         more.setMenu(menu)
         self._rescale()
 
     def _button(self, key, symbol, text="", tip=""):
         button = RackButton(symbol, text, tip)
         self.buttons[key] = button
-        if key != "more":
-            button.clicked.connect(lambda: self.action.emit("stop" if key == "start" else key))
+        if key in ("stop", "start"):
+            button.clicked.connect(lambda: self._measurement_clicked(key))
+        elif key != "more":
+            button.clicked.connect(lambda: self.action.emit(key))
         return button
+
+    def _measurement_menu_clicked(self):
+        self.buttons[self.actions["stop"].data()].click()
+
+    def _measurement_clicked(self, key):
+        # Block a second click until the controller publishes the new state.
+        self.buttons[key].setEnabled(False)
+        self.actions["stop"].setEnabled(False)
+        self._action_state = None
+        self.action.emit(key)
 
     def control_widget(self, key):
         return self._selectors.get(key)
 
-    def set_signals(self, signals, mode):
+    def set_signals(self, signals, mode, *, follow_active=False):
         """Group chart signals by meter without changing measurement settings or focus."""
         groups = defaultdict(list)
         selected = total = 0
+        has_active = False
         if mode is not None:
             for signal in signals:
                 device, _ = signal.key
-                if device in self.cards:
-                    groups[device].append(signal)
-                    selected += int(signal.selected)
-                    total += 1
+                if device not in self.cards:
+                    continue
+                # Keep the card selection intact even when Overview hides disconnected history.
+                groups[device].append(signal)
+                if mode == "overview" and signal.offline:
+                    continue
+                selected += int(signal.selected)
+                total += 1
+                has_active |= device == self.active_id
         was_hidden = self.signal_bar.isHidden()
-        self.signal_bar.sync(mode, selected, total, self.active_id in groups)
+        card = self.cards.get(self.active_id)
+        name = card.item.title if card else "the active instrument"
+        if card and card.hint:
+            name = f"{name} ({card.hint})"
+        self.signal_bar.sync(selected, total, has_active, name, follow_active)
         if was_hidden != self.signal_bar.isHidden():
             self._rescale()
         for key, card in self.cards.items():
@@ -404,6 +443,9 @@ class InstrumentDock(QDockWidget):
         hold.setEnabled(available and running)
         self.buttons["start"].setVisible(ready)
         self.buttons["start"].setEnabled(available and ready)
+        # Keep Stop in place after stopping so a double-click cannot hit Start or Record.
+        self.buttons["stop"].setVisible(not offline)
+        self.buttons["stop"].setEnabled(available and running)
         link = self.buttons["link"]
         link.setText("Reconnect" if item.saved else "Connect…")
         link.setAccessibleName(link.text())
@@ -412,11 +454,13 @@ class InstrumentDock(QDockWidget):
         record = self.buttons["record"]
         record.symbol = "stop_record" if item.recording else "record"
         record.setText("Stop REC" if item.recording else "Record")
-        record.setAccessibleName("Stop recording" if item.recording else "Record to CSV")
+        record.setAccessibleName("Stop CSV recording" if item.recording else "Record to CSV")
+        operation = "Stop CSV recording and keep measuring" if item.recording else "Record to CSV"
         record.setToolTip(
-            record.accessibleName() + ". This starts a new series and replaces unsaved readings. "
+            f"{operation}. This starts a new series and replaces unsaved readings. "
             "Save a copy first to keep them."
         )
+        record.setAccessibleDescription(record.toolTip())
         record.setVisible(not offline)
         record.setEnabled(available and (running or ready))
         self.error.setVisible(bool(item.error))
@@ -427,7 +471,14 @@ class InstrumentDock(QDockWidget):
             )
         )
         self.actions["link"].setText(link.text() if offline else "Disconnect")
-        self.actions["stop"].setText("Start" if ready else "Stop")
+        measurement = self.actions["stop"]
+        command = "start" if ready else "stop"
+        if measurement.data() != command:
+            # Do not change the meaning of an item under the pointer in an open menu.
+            self.buttons["more"].menu().close()
+            measurement.setData(command)
+            measurement.setText(self.buttons[command].text())
+            measurement.setToolTip(self.buttons[command].toolTip())
         self.actions["edit"].setVisible(item.saved)
         self.actions["stop"].setVisible(not offline)
         enabled = {
@@ -451,7 +502,7 @@ class InstrumentDock(QDockWidget):
         # Reserve enough room for the selected meter and two compact peers.
         extra = 77 if len(self._visible) > 6 else 0
         if not self.signal_bar.isHidden():
-            extra += 96
+            extra += 48
         scale = round(max(0.69, min(1.14, self.width() / 510, self.height() / (837 + extra))), 3)
         if self._scale == scale:
             return
@@ -477,16 +528,13 @@ class InstrumentDock(QDockWidget):
         self.editor.layout().setSpacing(px(26))
         self.grid.setVerticalSpacing(px(9))
         self.grid.setHorizontalSpacing(px(27))
-        self.bar.setSpacing(px(12))
-        for key, width in (
-            ("add", 101),
-            ("hold", 137),
-            ("start", 137),
-            ("link", 155),
-            ("record", 148),
-            ("more", 42),
-        ):
-            self.buttons[key].setFixedSize(px(width), px(42))
+        self.bar.setSpacing(px(8))
+        for key, _, _, width in _BAR_BUTTONS:
+            button = self.buttons[key]
+            button.setFixedHeight(px(42))
+            button.setMaximumWidth(px(width))
+        self.buttons["add"].setFixedSize(px(101), px(42))
+        self.buttons["more"].setFixedSize(px(42), px(42))
         for field in self._selectors.values():
             field.setFixedHeight(px(68))
         self._sync_cards()

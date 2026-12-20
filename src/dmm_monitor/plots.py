@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from dmm_monitor.panel_controls import _MUTED, DEVICE_COLORS, _font
+from dmm_monitor.panel_controls import _MUTED, DEVICE_COLORS, _reading_font, _reading_html
 from dmm_monitor.readout import (
     engineering,
     format_display_number,
@@ -24,7 +24,6 @@ from dmm_monitor.readout import (
 )
 from dmm_monitor.spectrum import MAX_FFT_WINDOW, Spectrum
 
-_PLOT = "#0b1321"
 _GRID = "#285544"
 _FRAME = "#447560"
 
@@ -473,7 +472,18 @@ class MeasurementPlot(QWidget):
             max(1, self.width() - left - right),
             max(1, self.height() - header_height - 3 * line - 18),
         )
+        # Use the stable timing reference for pixels per decade only. The padding
+        # in that reference is not measured bandwidth. End the labelled axis at
+        # the last available FFT bin, without sliding the other frequency ticks.
+        upper = max((spec.frequencies[-1] for _, spec, _ in populated), default=None)
+        if upper is not None:
+            x_high = max(x_high, math.log10(upper))
         x_ticks = self._log_ticks(x_low, x_high, max(3, int(graph.width()) // 60))
+        if upper is not None and math.log10(upper) > x_low:
+            last_bin = math.log10(upper)
+            graph.setWidth(graph.width() * (last_bin - x_low) / (x_high - x_low))
+            x_high = last_bin
+            x_ticks = [tick for tick in x_ticks if tick < x_high - 1e-8] + [x_high]
 
         def x_pixel(v):
             return graph.left() + (v - x_low) * graph.width() / (x_high - x_low)
@@ -533,6 +543,12 @@ class MeasurementPlot(QWidget):
             return
         painter.save()
         painter.setClipRect(graph)
+        # Another instrument may extend beyond the selected card's band.
+        if len(populated) > 1:
+            band_x = x_pixel(math.log10(result.frequencies[-1]))
+            if graph.right() - band_x > 2:
+                painter.setPen(QPen(self.trace_color, 1, Qt.PenStyle.DashLine))
+                painter.drawLine(QPointF(band_x, graph.top()), QPointF(band_x, graph.bottom()))
         for color, spec, _ in reversed(populated):
             painter.setPen(QPen(color, 1.5))
             run = []
@@ -560,7 +576,9 @@ class MeasurementPlot(QWidget):
                     index -= 1
                 frequency = group_digits(f"{result.frequencies[index]:.5g}")
                 density = group_digits(f"{result.asd[index] / divisor:.3g}")
-                QToolTip.showText(event.globalPos(), f"{frequency} Hz   ·   {density} {unit}", self)
+                QToolTip.showText(
+                    event.globalPos(), _reading_html(f"{frequency} Hz   ·   {density} {unit}"), self
+                )
                 return True
         return super().event(event)
 
@@ -570,7 +588,7 @@ class MeasurementPlot(QWidget):
             painter.fillRect(self.rect(), Qt.GlobalColor.black)
             return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setFont(_font(max(10, min(16, self.width() // 57))))
+        painter.setFont(_reading_font(max(10, min(16, self.width() // 57))))
         if self.mode == "spectrum":
             self._draw_spectrum(painter)
             return
@@ -643,7 +661,7 @@ class MeasurementPlot(QWidget):
             x_divisions,
         )
         live_single = self.live_sweep and not self.multi_device
-        painter.fillRect(graph, QColor(_PLOT if live_single else "#000000"))
+        painter.fillRect(graph, Qt.GlobalColor.black)
         axis_text = QColor(_MUTED if live_single else "#ffffff")
 
         def x_pixel(value: float) -> float:

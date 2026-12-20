@@ -32,6 +32,7 @@ from dmm_monitor.measurement_controls import (
     control_values,
 )
 from dmm_monitor.measurement_preferences import MeasurementPreferences
+from dmm_monitor.panel_controls import _reading_html
 from dmm_monitor.readout import (
     DISPLAY_POSITIONS,
     engineering,
@@ -114,10 +115,12 @@ class MeasurementWindow(QMainWindow, SeriesPresentation):
         self.current = self.measurements.restore(self.model, ports=self.ports)
         self.statistic_name = "RMS"
         self.span = 0
+        self.time_window_chosen = False
         self.scale = "auto"
         self.chart = "chart"
         self.spectrum_span = 0
-        self.spectrum_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="DMM spectrum")
+        # A long moving-median calculation must not block live FFT updates.
+        self.spectrum_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="DMM analysis")
         self._archive_reader = None
         self._archive_timer = QTimer(self)
         self._archive_timer.timeout.connect(self._poll_archive)
@@ -244,6 +247,7 @@ class MeasurementWindow(QMainWindow, SeriesPresentation):
 
     def reset_view(self):
         self.resets.clear()
+        self.spectrum_starts.clear()
         self.spectrum_view = None
         self.spectrum_result = None
         self.rel = None
@@ -489,6 +493,15 @@ class MeasurementWindow(QMainWindow, SeriesPresentation):
         if not self.is_live_series and self.session.metadata.get("simulated"):
             label = f"Synthetic archive · {label}"
         detail = f"{caption} · {label}"
+        if self.session.metadata.get("timestamp_source") == "read_batch_estimated":
+            samples = self.session.samples
+            if len(samples) >= 64 and self.phase == "running" and not self.held:
+                # Count complete returns across recent batches. Never average across a hold.
+                span = min(1024, len(samples) - 1)
+                first, last = samples[-span - 1], samples[-1]
+                if last.scan_epoch_s == first.scan_epoch_s and last.elapsed_s > first.elapsed_s:
+                    detail += f" · {span / (last.elapsed_s - first.elapsed_s):.0f} readings/s"
+            detail += " · GPIB batch · estimated timing"
         if key:
             count = len(self.session.samples)
             detail += f" · {group_digits(str(count))} {'reading' if count == 1 else 'readings'}"
@@ -513,7 +526,7 @@ class MeasurementWindow(QMainWindow, SeriesPresentation):
             if frame is not None
             else self.measurement_frame(
                 self.chart,
-                self.span,
+                span,
                 self.panel.width(),
                 self.base_units,
                 self.stat_digits,
@@ -521,6 +534,7 @@ class MeasurementWindow(QMainWindow, SeriesPresentation):
             )
         )
         if frame is None:
+            self.panel.clear_measurements(extra_label=self.statistic_name)
             return
         self.panel.set_measurements(**frame)
         reference = self.rel or 0
@@ -553,11 +567,13 @@ class MeasurementWindow(QMainWindow, SeriesPresentation):
             )
 
         self.message(
-            f"Readings: {group_digits(str(st.count))}    Overloads: {group_digits(str(st.overload_count))}\n\n"
-            f"MIN   {fmt(st.minimum)}\nAVG   {fmt(st.average)}\nMAX   {fmt(st.maximum)}\n"
-            f"P-P   {fmt(st.peak_to_peak, positive_limit=True)}\n"
-            f"RMS noise about the mean   {fmt(st.rms, positive_limit=True)}\n"
-            f"DEV (sample standard deviation)   {fmt(st.sample_deviation, positive_limit=True)}"
+            _reading_html(
+                f"Readings: {group_digits(str(st.count))}    Overloads: {group_digits(str(st.overload_count))}\n\n"
+                f"MIN   {fmt(st.minimum)}\nAVG   {fmt(st.average)}\nMAX   {fmt(st.maximum)}\n"
+                f"P-P   {fmt(st.peak_to_peak, positive_limit=True)}\n"
+                f"RMS noise about the mean   {fmt(st.rms, positive_limit=True)}\n"
+                f"DEV (sample standard deviation)   {fmt(st.sample_deviation, positive_limit=True)}"
+            )
         )
 
     def select_series(self):
@@ -789,29 +805,42 @@ class MeasurementWindow(QMainWindow, SeriesPresentation):
                     self.spectrum_span = value
                 else:
                     self.span = value
+                    self.time_window_chosen = True
                 self.dirty = True
 
             self.panel.show_choices(
                 "time", title, [(label, value, value == window) for label, value in WINDOWS.items()], set_time
             )
         elif name in ("reset", "reset_stats") and self.series:
-            if self.phase not in ("running", "stopping"):
+            spectrum = self.chart == "spectrum"
+            if self.phase not in ("running", "stopping") and not (spectrum and self.is_live_series):
                 if self.source and self.source.exists():
                     self.open_file(self.source)
-            elif (
-                QMessageBox.question(
-                    self,
-                    "Reset",
-                    ("Reset the chart and statistics" if name == "reset" else "Reset statistics")
-                    + " from the next reading? All recorded samples will be kept.",
+            else:
+                target = self.session, self.series
+                spectra = self.spectrum_targets() if spectrum else {}
+                lanes = self.board.lane_targets() if self.chart == "chart" else {}
+                subject = "the chart and statistics" if name == "reset" else "statistics"
+                if lanes:
+                    subject = f"{subject} for the selected channel and recenter all visible lanes"
+                if spectrum:
+                    subject = "the displayed spectra and the selected channel’s statistics"
+                    if name == "reset":
+                        subject = "the chart, " + subject
+                answer = QMessageBox.question(
+                    self, "Reset", f"Reset {subject}? All recorded samples will be kept."
                 )
-                == QMessageBox.StandardButton.Yes
-            ):
-                if name == "reset":
-                    self.resets[self.series] = self.session.series_len(self.series)
-                self.session.reset_stats(self.series)
-                if self.series in self.band_noise:
-                    self.band_noise[self.series].reset()
+                if answer == QMessageBox.StandardButton.Yes and target == (self.session, self.series):
+                    if name == "reset":
+                        self.resets[self.series] = self.session.series_len(self.series)
+                    self.session.reset_stats(self.series)
+                    if self.series in self.band_noise:
+                        self.band_noise[self.series].reset()
+                    if spectrum:
+                        self.reset_displayed_spectra(spectra)
+                    elif lanes and self.chart == "chart":
+                        self.board.recenter_lanes(lanes)
+                        self.render()
         elif name == "fullscreen":
             self.showNormal() if self.isFullScreen() else self.showFullScreen()
         self.dirty = True

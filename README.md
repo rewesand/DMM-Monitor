@@ -8,9 +8,9 @@ Monitor, compare and record several bench multimeters in one Windows application
 
 **[Download for Windows x64](https://github.com/rewesand/DMM-Monitor/releases/latest)** · [User guide](docs/guide.md) · [Local API](docs/api.md) · [Changelog](CHANGELOG.md)
 
-![DMM Monitor showing two voltmeters and twenty scanner channels, with five signals selected](docs/channels-overview.png)
+![DMM Monitor showing two voltmeters and twenty scanner channels, with the first ten signals selected](docs/channels-overview.png)
 
-*Overview with synthetic readings. Each instrument has its own controls and recording. The scanner uses one connection for all twenty channels.*
+*Overview with synthetic readings and First 10 selected. Each instrument has its own controls and recording. The scanner uses one connection for all twenty channels.*
 
 ## First measurement
 
@@ -26,7 +26,7 @@ Monitor, compare and record several bench multimeters in one Windows application
 | Model | Interface | Notes |
 | --- | --- | --- |
 | Agilent 34410A | USB, LAN or GPIB via VISA | Includes timed DC voltage acquisition |
-| HP / Agilent 34401A | GPIB via VISA or RS-232 | Use the **34401A RS-232** preset for a COM port |
+| HP / Agilent 34401A | GPIB via VISA or RS-232 | Choose **GPIB** for a [USB–GPIB adapter](docs/guide.md#connecting-a-34401a-through-a-usbgpib-adapter) or **34401A RS-232** for a COM port |
 | HP / Agilent 34970A | GPIB via VISA or RS-232 | Channels depend on the installed module and function |
 | 34970A with a 34970XE panel | USBTMC via VISA or USB CDC | Reports the underlying 34970A identity. See [panel setup](docs/guide.md#using-the-34970xe-panel) |
 
@@ -39,7 +39,7 @@ To add inputs on a 34970A, select the existing scanner card, press **Ctrl+M** an
 | ![Separate plots on a shared time axis](docs/channels-lanes.png) | ![Voltage and temperature on one chart](docs/channels-overlay.png) |
 | Compare timing with one plot per signal and a shared cursor. | Adjust the scale and offset of each trace to compare different units. |
 
-Select tiles in **Overview** and click **Compare**. Changing the visible signals leaves acquisition and recording untouched. The cursor shows the nearest original sample for each trace. The **Chart** menu also offers **Shared Y**, **Histogram** and **Spectrum**.
+Choose signals in **Instruments** using the checkboxes or channel numbers. Switch between **Overview**, **Lanes** and **Overlay** above the chart. Changing the visible signals leaves acquisition and recording untouched. The cursor shows the nearest original sample for each trace. The **Chart** menu also offers **Shared Y**, **Histogram** and **Spectrum**.
 
 ### Plot one reading against another
 

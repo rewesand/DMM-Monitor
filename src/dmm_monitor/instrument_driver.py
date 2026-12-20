@@ -16,7 +16,7 @@ from dmm_monitor.instrument_errors import (
     ScanCleanupError,
 )
 from dmm_monitor.scpi import ScpiSession
-from dmm_monitor.transport import SerialLink, is_xe_usb
+from dmm_monitor.transport import SerialLink, gpib_instrument, is_xe_usb
 
 _DAQ_FORMAT = ("FORM:READ:ALAR", "FORM:READ:CHAN", "FORM:READ:TIME", "FORM:READ:UNIT")
 
@@ -29,6 +29,7 @@ class Instrument(ScpiSession):
         self.via_xe_usb = model == "34970A" and is_xe_usb(resource)
         self._restore = []
         self._upper_display_state = None
+        self._connection_display = None
         self._timeout = 3
         self._settings = None
         self._last_single_reading = None
@@ -41,6 +42,11 @@ class Instrument(ScpiSession):
         self.scan_interval_s = None
         self.scan_started = None
         self._scan_relays = {}
+
+    def _saved_trigger_count(self):
+        # An infinite count reads back as 9.9E37, outside the writable range.
+        count = self._number("TRIG:COUN?")
+        return "TRIG:COUN INF" if count >= 9e36 else f"TRIG:COUN {count:.0f}"
 
     def configure(
         self,
@@ -87,7 +93,15 @@ class Instrument(ScpiSession):
             autozero = None
         previous = self._active_function("")
         change_function = previous != function
-        restore = self._save(("TRIG:COUN", "TRIG:SOUR", "SAMP:COUN", "CALC:STAT"))
+        restore = [self._saved_trigger_count(), *self._save(("TRIG:SOUR", "SAMP:COUN"))]
+        if self.model == "34401A":
+            # Turning Math off on this model clears Null or Min/Max data.
+            if self._number("CALC:STAT?"):
+                raise InstrumentError(
+                    "Save your Math results and turn off Math on the 34401A before measuring."
+                )
+        else:
+            restore.extend(self._save(("CALC:STAT",)))
         if self._number("TRIG:DEL:AUTO?"):
             restore.append("TRIG:DEL:AUTO ON")
         else:
@@ -129,7 +143,8 @@ class Instrument(ScpiSession):
                 gate,
                 temperature_sensor=selected_sensor,
             )
-            self._write("SAMP:COUN 1;:TRIG:DEL:AUTO ON;:CALC:STAT OFF")
+            setup = "SAMP:COUN 1;:TRIG:DEL:AUTO ON"
+            self._write(setup if self.model == "34401A" else setup + ";:CALC:STAT OFF")
             if self.model == "34410A":
                 self._write("FORM:DATA ASC")
             self._write("TRIG:COUN 1;:TRIG:SOUR IMM")
@@ -288,9 +303,7 @@ class Instrument(ScpiSession):
         self._line_hz = self._number("SYST:LFR?")
         if not 45 <= self._line_hz <= 65:
             raise InstrumentError(f"Unexpected 34970A power-line frequency: {self._line_hz:g} Hz.")
-        old_count = self._number("TRIG:COUN?")
-        count = f"{old_count:g}" if old_count < 9e36 else "INF"
-        restore = [f"TRIG:COUN {count}"]
+        restore = [self._saved_trigger_count()]
         restore.extend(
             self._save((*_DAQ_FORMAT, "FORM:READ:TIME:TYPE", "TRIG:TIM", "TRIG:SOUR", "ROUT:MON:STAT"))
         )
@@ -558,6 +571,46 @@ class Instrument(ScpiSession):
             if self._upper_display_state is not None:
                 self._restore_upper_display()
 
+    def prepare_display(self):
+        """Blank the 34401A for the connection, across pauses and reconfiguration."""
+        if self.model != "34401A" or not (self._serial_link or gpib_instrument(self.resource)):
+            return
+        enabled = self._number("DISP?", timeout=6)
+        text = self._query("DISP:TEXT?", timeout=6)
+        if (
+            enabled not in (0, 1)
+            or not text.isascii()
+            or not text.isprintable()
+            or not re.fullmatch(r'"(?:[^"]|"")*"', text)
+        ):
+            raise InstrumentError("Unexpected 34401A display configuration.")
+        if not enabled and text == '""':
+            return
+        self._connection_display = bool(enabled), text
+        # A custom message overrides DISP OFF on this model.
+        if text != '""':
+            self._write("DISP:TEXT:CLE")
+        if enabled:
+            self._write("DISP OFF")
+        if self._number("DISP?", timeout=6) != 0:
+            raise InstrumentError("The 34401A did not turn off its display.")
+
+    def _restore_connection_display(self):
+        if self._connection_display is None:
+            return
+        if self._unsynchronized:
+            raise InstrumentError(
+                "Lost communication. To enable the 34401A display, use Local, then SYS MENU > DISPLAY > ON."
+            )
+        enabled, text = self._connection_display
+        if enabled:
+            self._write("DISP ON")
+        if text != '""':
+            self._write("DISP:TEXT " + text)
+        if self._number("DISP?", timeout=6) != enabled:
+            raise InstrumentError("Could not restore the 34401A display.")
+        self._connection_display = None
+
     def show_upper_reading(self, text):
         """Display a formatted reading on the first line of the 34410A."""
         if self.model != "34410A":
@@ -622,7 +675,10 @@ class Instrument(ScpiSession):
         if self._closed:
             return
         try:
-            self.stop()
+            try:
+                self.stop()
+            finally:
+                self._restore_connection_display()
         finally:
             try:
                 # Closing a VISA handle alone leaves the XE panel in remote mode.

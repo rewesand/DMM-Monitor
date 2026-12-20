@@ -6,7 +6,7 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QScrollBar, QToolTip, QWidget
 
-from dmm_monitor.panel_controls import _MUTED, _font
+from dmm_monitor.panel_controls import _MUTED, _font, _reading_font, _reading_html
 from dmm_monitor.plots import _FRAME, _GRID
 from dmm_monitor.readout import (
     format_display_number,
@@ -233,7 +233,7 @@ class XYPlot(QWidget):
         if event.type() == QEvent.Type.ToolTip:
             tip = self._tooltip(event.pos())
             if tip:
-                QToolTip.showText(event.globalPos(), tip, self)
+                QToolTip.showText(event.globalPos(), _reading_html(tip), self)
             else:
                 QToolTip.hideText()
             return True
@@ -277,7 +277,7 @@ class XYPlot(QWidget):
 
     def _layout(self):
         """Keep the X legend and tick labels visible while scrolling Y groups."""
-        self._font = _font(max(10, min(16, self.width() // 60, self.height() // 17)))
+        self._font = _reading_font(max(10, min(16, self.width() // 60, self.height() // 17)))
         metrics = QFontMetrics(self._font)
         self._line = line = metrics.height() + 2
         header = line + 4
@@ -371,12 +371,15 @@ class XYPlot(QWidget):
         left = QRectF(8, top, width - status_width - 24, line)
         right = QRectF(width - status_width - 8, top, status_width, line)
         label = f"{letter}   {name}"
+        painter.save()
+        painter.setFont(_font(self._font.pixelSize()))
         painter.setPen(color)
         painter.drawText(
             left,
             Qt.AlignmentFlag.AlignVCenter,
-            metrics.elidedText(label, Qt.TextElideMode.ElideRight, int(left.width())),
+            painter.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, int(left.width())),
         )
+        painter.restore()
         if status:
             painter.setPen(status_color or QColor(_MUTED))
             painter.drawText(

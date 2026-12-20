@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from dmm_monitor.panel_controls import _font
+from dmm_monitor.panel_controls import _fit_number, _font, _reading_html
 
 INK = "#f4f8fc"
 MUTED = "#bfd6e7"
@@ -77,14 +77,19 @@ def _chevron(painter, x, y, width, *, up=False):
 def _text(painter, rect, text, size, color=INK, bold=False, *, numeric=False, alignment=LEFT):
     if not text or rect.width() < 1:
         return
+    if numeric:
+        font, text, stretch = _fit_number(text, max(11, round(size)), rect.width(), painter.device())
+        painter.save()
+        painter.setFont(font)
+        painter.setPen(QColor(color))
+        painter.translate(rect.topLeft())
+        painter.scale(stretch, 1)
+        painter.drawText(QRectF(0, 0, rect.width() / stretch, rect.height()), alignment, text)
+        painter.restore()
+        return
     font = _font(max(11, round(size)))
     if bold:
         font.setWeight(QFont.Weight.Bold)
-    if numeric:
-        font.setFeature(QFont.Tag.fromString("tnum"), 1)
-        font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 112)
-        while font.pixelSize() > 10 and QFontMetrics(font).horizontalAdvance(text) > rect.width():
-            font.setPixelSize(font.pixelSize() - 1)
     painter.setFont(font)
     painter.setPen(QColor(color))
     fitted = painter.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, int(rect.width()))
@@ -140,8 +145,14 @@ class RackButton(QPushButton):
                         [QPointF(x - r * 0.6, y - r), QPointF(x + r * 0.8, y), QPointF(x - r * 0.6, y + r)]
                     )
                 )
+            elif symbol == "stop":
+                p.fillRect(QRectF(x - r * 0.8, y - r * 0.8, r * 1.6, r * 1.6), QColor(color))
             elif symbol == "stop_record":
-                p.fillRect(QRectF(x - r * 0.8, y - r * 0.8, r * 1.6, r * 1.6), QColor("#ff8395"))
+                ink = QColor("#ff8395" if self.isEnabled() else DIM)
+                p.setPen(QPen(ink, 2 * scale))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(QPointF(x, y), r, r)
+                p.fillRect(QRectF(x - r * 0.42, y - r * 0.42, r * 0.84, r * 0.84), ink)
             else:
                 p.drawEllipse(QPointF(x, y), r, r)
         _text(p, box, self.text(), (23 if primary else 20) * scale, color, alignment=CENTER)
@@ -234,7 +245,6 @@ class _Heading(QAbstractButton):
             reading,
             (41 if card.expanded else 37) * s,
             INK if item.phase != "offline" else MUTED,
-            True,
             numeric=True,
         )
         if card.expanded:
@@ -294,7 +304,9 @@ class _SignalButton(QCheckBox):
         if self._label != signal.label or self._value != signal.value:
             self._label, self._value = signal.label, signal.value
             hint = "\nRight-click to rename this channel" if self.text() else ""
-            self.setToolTip(f"{signal.label}\n{signal.value}\nCtrl+click to select only this signal{hint}")
+            self.setToolTip(
+                _reading_html(f"{signal.label}\n{signal.value}\nCtrl+click to select only this signal{hint}")
+            )
         self.setChecked(signal.selected)
         appearance = signal.color, signal.focused
         if self._appearance != appearance:

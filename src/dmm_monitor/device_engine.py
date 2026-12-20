@@ -205,8 +205,8 @@ class Engine(QObject):
             else:
                 self.awaiting_new_series = False
         elif name == "started":
-            self.source, sid, actual, config = data
-            self.session = Session(sid)
+            self.source, sid, actual, config, *timing = data
+            self.session = Session(sid, metadata=timing[0] if timing else None)
             self.is_live_series = True
             self.awaiting_new_series = False
             self.series = None

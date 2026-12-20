@@ -9,6 +9,7 @@ from dmm_monitor.capabilities import validate_serial_settings as _serial_setting
 from dmm_monitor.instruments import MODELS, SERIAL_PROFILES, InstrumentError, _serial_port, parse_identity
 from dmm_monitor.instruments import SerialSettings as SerialSettings
 from dmm_monitor.local_api import ApiError
+from dmm_monitor.transport import gpib_instrument
 
 MAIN_DEVICE = "main"
 
@@ -129,13 +130,8 @@ def normalized_resource(resource):
             elif len(fields) == 5 and fields[4].isdecimal():
                 fields.append("INSTR")
         if fields[0].startswith("GPIB"):
-            if len(fields) == 2:
-                fields.append("INSTR")
-            for index in range(1, min(len(fields), 3)):
-                if fields[index].isascii() and fields[index].isdecimal():
-                    fields[index] = fields[index].lstrip("0") or "0"
-            if len(fields) == 3 and fields[2].isdecimal():
-                fields.append("INSTR")
+            address = "::".join(fields)
+            return gpib_instrument(address) or address
         if fields[0].startswith("TCPIP"):
             if fields[2:] in ([], ["INSTR"]):
                 fields[2:] = ["INST0", "INSTR"]

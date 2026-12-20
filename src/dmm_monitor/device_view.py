@@ -50,6 +50,7 @@ class DeviceView(SeriesPresentation):
     band_noise: dict = field(default_factory=dict)
     offline_settings: dict = field(default_factory=dict)
     noise_offset: int = 0
+    spectrum_starts: dict[SeriesKey, int] = field(default_factory=dict)
     spectrum_pending: tuple | None = None
     spectrum_result: object = None
     spectrum_view: tuple | None = None
@@ -93,6 +94,7 @@ class DeviceView(SeriesPresentation):
             self.band_noise.clear()
             self.bases.clear()
             self.resets.clear()
+            self.spectrum_starts.clear()
             self.rel = self.fixed = self.spectrum_result = self.spectrum_view = None
             self.scale = "auto"
         self.held = node.held

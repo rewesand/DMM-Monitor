@@ -24,6 +24,7 @@ from dmm_monitor.measurement_preferences import MeasurementPreferences
 from dmm_monitor.measurement_window import CONTROL_KEYS, MODES, MeasurementWindow, compact_mode
 from dmm_monitor.panel_controls import DEVICE_COLORS, device_color
 from dmm_monitor.registry import EngineHub
+from dmm_monitor.residuals import OverviewAnalysis, StatisticsSource, apply_guide
 from dmm_monitor.trace_signals import LAYOUTS, TraceBoard
 from dmm_monitor.trace_workspace import TraceWorkspace
 
@@ -46,6 +47,7 @@ class EngineMonitor(AxisControls, MeasurementWindow):
         self.rack = None
         self._restore_selection = None
         self.board = TraceBoard()
+        self.overview_analysis = OverviewAnalysis()
         self._channel_names = {}
         super().__init__(path, preferences)
         self.color = self.preferences.value(
@@ -63,14 +65,14 @@ class EngineMonitor(AxisControls, MeasurementWindow):
         self.panel.rack = self.rack
         workspace = TraceWorkspace()
         self.panel.install_workspace(workspace)
+        self.panel.overview_stats.guide_changed.connect(self.render)
+        self.panel.trend_controls.interval.currentIndexChanged.connect(self.render)
         layout = self.preferences.value("channelLayout", "overview")
         self.board.mode = layout if layout in LAYOUTS else "overview"
         self.panel.layout_requested.connect(self.set_layout_mode)
-        self.rack.layout_requested.connect(self.set_layout_mode)
         self.rack.signal_preset.connect(self._signal_preset)
         self.rack.channel_rename_requested.connect(self._rename_channel)
-        for source in (self.rack, workspace):
-            source.signal_toggled.connect(self._toggle_signal)
+        self.rack.signal_toggled.connect(self._toggle_signal)
         workspace.focus_requested.connect(self._focus_signal)
         workspace.scale_requested.connect(self._signal_scale)
         workspace.offset_requested.connect(self._signal_offset)
@@ -199,10 +201,11 @@ class EngineMonitor(AxisControls, MeasurementWindow):
             self.configure()
         elif action == "hold":
             self.handle("hold")
-        elif action == "stop":
-            if self.phase == "ready":
+        elif action == "start":
+            if self.phase == "ready" and not self.configuring:
                 self.apply_configuration(self.current)
-            elif self.phase == "running":
+        elif action == "stop":
+            if self.phase == "running":
                 self.stop()
         elif action == "edit":
             self._connection_dialog()
@@ -557,6 +560,41 @@ class EngineMonitor(AxisControls, MeasurementWindow):
                 return key
         return None
 
+    def _spectrum_sources(self):
+        """Pin the primary FFT to its card. Include only eligible live comparisons."""
+        base = self.selected_device
+        series = base.visible_series
+        if not series:
+            return []
+        ids = [self.active_id]
+        if self.board.follow_active or base.phase != "running" or not base.is_live_series:
+            return ids
+        for key, view in self.devices.items():
+            other = view.visible_series
+            if (
+                key != self.active_id
+                and view.phase == "running"
+                and view.is_live_series
+                and other
+                and other.unit == series.unit
+                and (key, other.channel) not in self.board.hidden
+            ):
+                ids.append(key)
+        return ids
+
+    def spectrum_targets(self):
+        return {
+            key: (self.devices[key].session, self.devices[key].visible_series)
+            for key in self._spectrum_sources()
+        }
+
+    def reset_displayed_spectra(self, targets):
+        # Workers keep running while the confirmation dialog is open.
+        for key, series in self.spectrum_targets().items():
+            if targets.get(key) == series:
+                self.devices[key].reset_spectrum()
+        self.render()
+
     def tick(self):
         if self._disposed:
             return
@@ -574,8 +612,10 @@ class EngineMonitor(AxisControls, MeasurementWindow):
             if view.engine_session != node.session.session_id:
                 if key == self.active_id:
                     self.panel.close_choices()
-                if node.is_live_series and not any(
-                    v is not view and v.visible_series for v in self.devices.values()
+                if (
+                    node.is_live_series
+                    and not self.time_window_chosen
+                    and not any(v is not view and v.visible_series for v in self.devices.values())
                 ):
                     self.span = 60
             if node.last_link_error and node.last_link_error != view.last_link_error:
@@ -587,21 +627,73 @@ class EngineMonitor(AxisControls, MeasurementWindow):
         if self.tray and not self.isVisible():
             return
         if self.chart == "spectrum":
-            base = self._chart_base(self._row_ids())
-            unit = self.devices[base].visible_series.unit if base else None
-            for view in self.devices.values():
-                if (
-                    view.visible_series
-                    and view.visible_series.unit == unit
-                    and view.calculate_spectrum(
-                        self.spectrum_span,
-                        self.spectrum_pool,
-                        lambda text: self.statusBar().showMessage(text, 5000),
-                    )
+            for key in self._spectrum_sources():
+                if self.devices[key].calculate_spectrum(
+                    self.spectrum_span,
+                    self.spectrum_pool,
+                    lambda text: self.statusBar().showMessage(text, 5000),
                 ):
                     self.dirty = True
-        if self.dirty:
+        if self.dirty or self.overview_analysis.needs_refresh:
             self.render()
+
+    def _render_statistics(self, frame, *, shared_left=None):
+        """Use raw readings from the selected card, independently of plot coordinates."""
+        series = self.visible_series
+        channels = self.panel.showing_channels
+        trace = self.board.traces.get((self.active_id, series.channel)) if channels and series else None
+        table = self.panel.overview_stats
+        controls = self.panel.trend_controls
+        if (
+            not series
+            or not frame
+            or (
+                channels
+                and (
+                    trace is None
+                    or trace.series != series
+                    or (self.board.mode == "overview" and trace.offline)
+                )
+            )
+        ):
+            self.overview_analysis.clear()
+            table.display(None)
+            controls.hide()
+            return
+        controls.setVisible(channels)
+        spectral = self.chart == "spectrum"
+        span = self.spectrum_span if spectral else self.span
+        if trace is not None:
+            source = trace
+        else:
+            start = self.spectrum_start(series) if spectral else self.resets.get(series, 0)
+            source = StatisticsSource(self.session, series, start, self.rel or 0, self.color)
+        if trace is not None and trace.selected:
+            left = self.board.limits[0]
+            cutoff = left + trace.time_zero if left > 0 else None
+            stats = source.session.window_stats(series, start_index=source.start, left_time=cutoff)
+        elif shared_left is not None:
+            stats = source.session.window_stats(series, start_index=source.start, left_time=shared_left)
+        else:
+            # Hidden signals, X–Y and Spectrum have no common time origin on screen.
+            stats = source.session.window_stats(series, start_index=source.start, span=span)
+        interval = controls.seconds(span, stats)
+        stats, trend = self.overview_analysis.update(source, stats, span, interval, self.spectrum_pool)
+        table.display(stats, source, trend, self.base_units, self.stat_digits, frame)
+        if trace is None:
+            return
+        if not trace.selected:
+            controls.status.setText("Signal hidden in Instruments")
+            return
+        noise = self.band_noise.get(series) if table.active == "ns" else None
+        apply_guide(trace, table.active, stats, trend, table.noise_note, noise.value if noise else None)
+        waiting = stats.count >= 2 and stats.duration_s and not trend.segments
+        controls.status.setText("Calculating…" if waiting else "")
+
+    def set_chart(self, mode):
+        if mode != self.chart:
+            self.overview_analysis.clear()
+        super().set_chart(mode)
 
     def render(self):
         rows, frames = [], {}
@@ -633,18 +725,20 @@ class EngineMonitor(AxisControls, MeasurementWindow):
                 self.set_device_color(key, colors[key])
         self._visible_colors = colors
         channels = self.chart == "chart" and self.panel.workspace is not None
-        base_id = self._chart_base(ids)
-        base_unit = self.devices[base_id].visible_series.unit if base_id else None
+        spectral = self.chart == "spectrum"
+        base_id = self.active_id if spectral else self._chart_base(ids)
+        base_series = self.devices[base_id].visible_series if base_id else None
+        base_unit = base_series.unit if base_series else None
         for key in ids:
             view = self.devices[key]
             view.color = colors[key]
             frame = view.measurement_frame(
                 "chart" if self.chart == "shared" else self.chart,
-                self.span,
+                self.spectrum_span if spectral else self.span,
                 self.panel.width(),
                 self.base_units,
                 self.stat_digits,
-                self.statistic_name,
+                "NS" if key == self.active_id else self.statistic_name,
                 include_points=not channels
                 and bool(view.visible_series and view.visible_series.unit == base_unit),
             )
@@ -716,11 +810,18 @@ class EngineMonitor(AxisControls, MeasurementWindow):
         self.panel.set_devices(rows, self.active_id)
         super().render(frame=frames.get(self.active_id))
         if channels:
+            self._render_statistics(frames.get(self.active_id))
             self.panel.layout_buttons[self.board.mode].setChecked(True)
-            self.rack.set_signals(traces, self.board.mode)
-            self.panel.workspace.set_traces(traces, self.board.mode, self.board.limits)
+            self.rack.set_signals(traces, self.board.mode, follow_active=self.board.follow_active)
+            self.panel.workspace.set_traces(
+                traces, self.board.mode, self.board.limits, follow_active=self.board.follow_active
+            )
             self.panel.set_traces([])
             return
+        shared_left = self._render_comparison(ids, frames, base_id, colors)
+        self._render_statistics(frames.get(self.active_id), shared_left=shared_left)
+
+    def _render_comparison(self, ids, frames, base_id, colors):
         if self.rack and self.board.traces:
             self.board.clear_history()
             self.panel.workspace.set_traces((), self.board.mode, (0, 1))
@@ -732,6 +833,26 @@ class EngineMonitor(AxisControls, MeasurementWindow):
             return
         if base_id not in frames:
             self.panel.set_traces([])
+            return
+        if self.chart == "spectrum":
+            # Never substitute a second meter's curve, frequency or tooltip while
+            # the selected meter is accumulating its first new FFT window.
+            primary = frames[base_id]["spectrum"]
+            peers = self._spectrum_sources()[1:] if primary and primary.frequencies else ()
+            comparisons = []
+            for key in peers:
+                result = frames.get(key, {}).get("spectrum")
+                # Only the primary has a caption explaining a previous FFT after a pause.
+                if result and result.frequencies and not result.message:
+                    comparisons.append(
+                        dict(
+                            id=key,
+                            color=colors[key],
+                            spectrum=result,
+                            spectrum_limits=frames[key]["spectrum_limits"],
+                        )
+                    )
+            self.panel.set_traces(comparisons)
             return
         base = self.devices[base_id]
         if base_id != self.active_id:
@@ -759,12 +880,20 @@ class EngineMonitor(AxisControls, MeasurementWindow):
                     color=view.color,
                     points=points,
                     breaks=tuple(t + offset for t in frame["breaks"]),
-                    spectrum=frame["spectrum"],
-                    spectrum_limits=frame["spectrum_limits"],
                 )
             )
         base_offset = (origins[base_id] if origins[base_id] is not None else start) - start
         self.panel.set_traces(traces, active_offset=base_offset, omitted=len(frames) - len(compatible))
+        # Histogram and Shared Y end at the latest reading on the common time axis.
+        # Convert the left edge back to the selected instrument's own timestamps.
+        if self.span and base_id == self.active_id:
+            first = base.session.series_first(base.series, base.resets.get(base.series, 0))
+            if first and first.time_seconds is not None:
+                points = frames[base_id]["points"]
+                end = points[-1][0] + base_offset if points else 0
+                end = max([end] + [t["points"][-1][0] for t in traces if t["points"]])
+                return first.time_seconds + (max(0, end - self.span) - base_offset)
+        return None
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -784,6 +913,7 @@ class EngineMonitor(AxisControls, MeasurementWindow):
         if self._disposed:
             return
         self._disposed = True
+        self.overview_analysis.clear()
         self._cancel_archive()
         self.preferences.setValue("selectedDevice", self.active_id)
         self.preferences.setValue("showInstruments", not self.rack.isHidden())

@@ -23,6 +23,9 @@ class ConnectionDialogTests(GuiTestCase):
         self.discover = self.enterContext(
             patch("dmm_monitor.connection_dialog.discover_resources", return_value=[])
         )
+        self.adapter = self.enterContext(
+            patch("dmm_monitor.connection_dialog.gpib_adapter_hint", return_value="")
+        )
         self.probe = self.enterContext(patch("dmm_monitor.connection_dialog.probe", return_value=_CDC_REPLY))
 
     def dialog(self, resources=(), **kwargs):
@@ -82,6 +85,58 @@ class ConnectionDialogTests(GuiTestCase):
             },
         )
         self.discover.assert_not_called()
+        self.probe.assert_called_once_with("GPIB0::22::INSTR", None, None)
+
+    def test_gpib_adapter_is_not_a_meter_and_manual_address_is_canonical(self):
+        self.probe.return_value = _BENCH_REPLY
+        dialog = self.dialog(["GPIB0::INTFC"], in_use=["GPIB1::22::INSTR"])
+        self.select(dialog.interface, "gpib")
+        self.assertEqual(dialog.resource.count(), 0)
+        self.assertFalse(dialog.test_button.isEnabled())
+        self.assertIn("VISA detected GPIB0", dialog.status.text())
+        dialog.resource.setCurrentText("gpib01::22")
+        self.assertFalse(dialog.test_button.isEnabled())
+        dialog.resource.setCurrentText("gpib02::07")
+        self.verify(dialog)
+        self.probe.assert_called_once_with("GPIB2::7::INSTR", None, None)
+
+    def test_missing_driver_hint_is_removed_when_the_bus_appears(self):
+        self.adapter.return_value = "Keysight 82357B (Code 28)"
+        dialog = self.dialog()
+        self.wait_for(dialog.refresh.isEnabled, "initial discovery")
+        self.select(dialog.interface, "gpib")
+        self.assertIn("Code 28", dialog.status.text())
+        self.discover.return_value = ["GPIB1::INTFC", "GPIB1::22::INSTR"]
+        dialog.refresh.click()
+        self.wait_for(dialog.refresh.isEnabled, "GPIB discovery")
+        self.assertEqual(dialog.resource.currentText(), "GPIB1::22::INSTR")
+        self.assertNotIn("Code 28", dialog.status.text())
+        self.assertTrue(dialog.test_button.isEnabled())
+        self.adapter.assert_called_once()
+
+    def test_numeric_address_uses_only_detected_bus_and_requires_choice_for_multiple_buses(self):
+        dialog = self.dialog(["GPIB1::INTFC"])
+        self.select(dialog.interface, "gpib")
+        dialog.resource.setCurrentText("22")
+        self.assertIn("GPIB1::22::INSTR", dialog.status.text())
+        self.verify(dialog)
+        self.probe.assert_called_once_with("GPIB1::22::INSTR", None, None)
+        dialog = self.dialog(["GPIB0::INTFC", "GPIB1::INTFC"])
+        self.select(dialog.interface, "gpib")
+        dialog.resource.setCurrentText("22")
+        self.assertFalse(dialog.test_button.isEnabled())
+        self.assertIn("Choose a bus", dialog.status.text())
+
+    def test_late_discovery_does_not_redirect_a_numeric_address(self):
+        started, release = self.delayed_reply(self.discover, ["GPIB1::INTFC"])
+        dialog = self.dialog()
+        self.assertTrue(started.wait(1))
+        self.select(dialog.interface, "gpib")
+        self.assertIn("adapter driver", dialog.status.text())
+        dialog.resource.setCurrentText("22")
+        release.set()
+        self.wait_for(dialog.refresh.isEnabled, "GPIB discovery")
+        self.verify(dialog)
         self.probe.assert_called_once_with("GPIB0::22::INSTR", None, None)
 
     def test_edit_usb_resource_and_reopen_require_new_test(self):
@@ -243,7 +298,7 @@ class ConnectionDialogTests(GuiTestCase):
         release = threading.Event()
         self.addCleanup(release.set)
 
-        def run(*args):
+        def run(*args, **kwargs):
             started.set()
             release.wait(3)
             return value

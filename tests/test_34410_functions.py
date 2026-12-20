@@ -50,6 +50,32 @@ class BenchLink:
 
 
 class BenchFunctionTests(unittest.TestCase):
+    def test_34401a_preserves_math_results_before_changing_function(self):
+        link = BenchLink()
+        link.registers["CALC:STAT"] = "1"
+        with self.assertRaisesRegex(InstrumentError, "Math"):
+            Instrument(link, "", "34401A").configure("RES")
+        self.assertEqual(link.commands, [])
+
+    def test_34401a_reads_voltage_and_restores_infinite_trigger_count(self):
+        link = BenchLink()
+        link.registers.update(
+            {
+                "VOLT:DC:RANG:AUTO": "1",
+                "VOLT:DC:NPLC": "10",
+                "INP:IMP:AUTO": "0",
+                "ZERO:AUTO": "1",
+                "TRIG:COUN": "+9.90000000E+37",
+                "READ": "+1.234567E+00",
+            }
+        )
+        before = link.registers.copy()
+        meter = Instrument(link, "", "34401A", "GPIB0::22::INSTR")
+        meter.configure("VOLT:DC")
+        self.assertEqual(meter.read(), 1.234567)
+        meter.stop()
+        self.assertEqual(link.registers, {**before, "TRIG:COUN": "INF"})
+
     def test_scpi_temperature_readback_and_restore(self):
         for initial, probe, az in (
             ("RTD", "4W NTC 10000", None),

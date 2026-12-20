@@ -4,12 +4,13 @@ import json
 import time
 from contextlib import nullcontext
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from queue import Queue
 from threading import Event, Thread
 from uuid import uuid4
 
+from dmm_monitor.gpib_batch import GpibBatch
 from dmm_monitor.instruments import (
     FUNCTIONS,
     MODELS,
@@ -153,6 +154,10 @@ class Link(Thread):
         else:
             settings = {None: meter.configure(**options)}
         timer = TimedAcquisition(meter) if hardware_timed else None
+        batch = None if scanner else GpibBatch.prepare(meter, settings[None], limit, pause)
+        timing = {}
+        if batch:
+            timing = dict(timestamp_source="read_batch_estimated", batch_size=batch.size, trigger_delay_s=0.0)
         with CsvRecorder(path, session_id=session_id) if path else nullcontext() as output:
             if output:
                 details = {
@@ -167,9 +172,11 @@ class Link(Thread):
                     details["scan_interval_s"] = meter.scan_interval_s
                 if timer:
                     details["sample_timer_s"] = timer.period
+                details.update(timing)
                 with path.with_suffix(".json").open("x", encoding="utf-8") as meta:
                     json.dump(details, meta, indent=2, ensure_ascii=False)
-            self.events.put(("started", (path, session_id, settings, dict(config))))
+            event = (path, session_id, settings, dict(config))
+            self.events.put(("started", (*event, timing) if timing else event))
             received = 0
             # Anchor scanner timestamps to INIT, before opening the CSV and metadata.
             started = (meter.scan_started if scanner else None) or time.monotonic()
@@ -190,19 +197,20 @@ class Link(Thread):
                 upper_sample = None
                 next_display_at = time.monotonic() + 0.2
 
-            def save(chunk, request_time=None):
+            def save(chunk, request_time=None, step=0.0):
                 nonlocal upper_sample
                 if not chunk:
                     return 0
                 new = []
                 at, stamp = request_time or (time.monotonic(), datetime.now().astimezone())
-                for channel, value, instrument_time in chunk:
+                for index, (channel, value, instrument_time) in enumerate(chunk):
+                    offset = index * step
                     state = settings[channel]
                     current_range = state.range_value
                     range_unit = "V" if function in ("FREQ", "PER") else unit
                     label = "AUTO" if current_range is None else f"{current_range:g} {range_unit}"
                     sample = Sample(
-                        stamp,
+                        stamp + timedelta(seconds=offset) if offset else stamp,
                         value,
                         meter.model,
                         function,
@@ -212,7 +220,7 @@ class Link(Thread):
                         session_id,
                         overload=value is None,
                         instrument_time=instrument_time,
-                        elapsed_s=at - started,
+                        elapsed_s=at - started + offset,
                         scan_epoch_s=scan_epoch,
                         nplc=state.nplc,
                         autozero=state.autozero,
@@ -259,6 +267,7 @@ class Link(Thread):
                         paused = False
                         self.events.put(("acquisition_hold", False))
                     request_time = None
+                    step = 0.0
                     if scanner:
                         chunk = meter.read_batch(
                             cancel=self.cancel, max_count=min(64, limit - received) if limit else 64
@@ -269,6 +278,17 @@ class Link(Thread):
                             scan_epoch = timer.started - started
                             auto_rearm = received > 0 and not resumed
                         chunk = timer.read_batch(self.cancel)
+                    elif batch:
+                        if limit:
+                            batch.set_size(min(batch.size, limit - received))
+                        if self.cancel.is_set() or self.pause_requested.is_set():
+                            continue
+                        request_time = time.monotonic(), datetime.now().astimezone()
+                        chunk = batch.read()
+                        # The 34401A has no per-reading clock. Distribute this
+                        # reply over its host request interval, excluding gaps
+                        # between requests. Finish an in-flight batch on stop.
+                        step = (time.monotonic() - request_time[0]) / len(chunk)
                     else:
                         # READ? blocks for the integration and autozero. Use its
                         # start to match the scanner's start-of-conversion times.
@@ -278,7 +298,7 @@ class Link(Thread):
                         except OverloadError:
                             value = None
                         chunk = [(None, value, None)]
-                    received += save(chunk, request_time)
+                    received += save(chunk, request_time, step)
                     if limit and received >= limit:
                         update_upper(force=True)
                         break

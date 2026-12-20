@@ -16,6 +16,7 @@ from dmm_monitor.capabilities import SerialSettings
 from dmm_monitor.instrument_errors import InstrumentError
 
 _COM = re.compile(r"(?:COM([1-9][0-9]*)|ASRL([1-9][0-9]*)::INSTR)", re.IGNORECASE)
+_GPIB = re.compile(r"GPIB([0-9]*)::0*([0-9]{1,2})(?:::0*([0-9]{1,2}))?(?:::INSTR)?", re.IGNORECASE)
 _VISA_MANAGER = None
 _VISA_MANAGER_LOCK = threading.Lock()
 
@@ -40,6 +41,20 @@ def serial_port(resource: str) -> str | None:
     return None
 
 
+def gpib_instrument(resource: str) -> str | None:
+    """Canonical VISA instrument address, excluding the controller's INTFC resource."""
+    match = _GPIB.fullmatch(resource)
+    if not match:
+        return None
+    board, primary, secondary = match.groups()
+    if int(primary) > 30 or (secondary is not None and int(secondary) > 30):
+        return None
+    address = f"GPIB{board.lstrip('0') or '0'}::{int(primary)}"
+    if secondary is not None:
+        address += f"::{int(secondary)}"
+    return address + "::INSTR"
+
+
 def _visa_manager():
     global _VISA_MANAGER
     with _VISA_MANAGER_LOCK:
@@ -56,12 +71,18 @@ def _visa_manager():
         return _VISA_MANAGER
 
 
-def discover_resources() -> list[str]:
+def discover_resources(*, include_gpib_interfaces=False) -> list[str]:
     """List visible VISA resources and COM names without opening an instrument."""
     resources = []
     failures = []
     try:
-        resources.extend(serial_port(name) or name for name in _visa_manager().list_resources())
+        manager = _visa_manager()
+        resources.extend(serial_port(name) or name for name in manager.list_resources())
+        if include_gpib_interfaces:
+            # Some VISA providers only enumerate INSTR handles. A failed
+            # controller lookup must not discard the discovered meters.
+            with suppress(Exception):
+                resources.extend(manager.list_resources("GPIB?*::INTFC"))
     except Exception as exc:
         failures.append(f"VISA: {exc}")
     try:
@@ -155,6 +176,7 @@ class VisaLink:
     def __init__(self, resource: str):
         from pyvisa.constants import AccessModes
 
+        self._gpib = gpib_instrument(resource) is not None
         self._xe_usb = is_xe_usb(resource)
         self._xe_handover = self._xe_usb
         self.session = _visa_manager().open_resource(
@@ -166,10 +188,21 @@ class VisaLink:
             timeout=2500,
         )
 
+    def enable_remote(self):
+        if self._gpib:
+            from pyvisa.constants import RENLineOperation
+
+            # The 82357B can open with REN low. The 34401A answers *IDN?
+            # in local mode but READ? then times out. Do not lock out LOCAL.
+            self.session.control_ren(RENLineOperation.asrt_address)
+
     def write(self, command):
         self.session.write(command)
 
     def query(self, command, timeout, reply_limit=8192):
+        if self._gpib and command == "*IDN?":
+            # The local 100 PLC conversion with autozero can take over 4 s.
+            timeout = max(timeout, 6)
         # The panel may be finishing a slow local conversion. Its IDN-only
         # discovery transaction does not transfer control to the USB host.
         if self._xe_handover:
@@ -202,6 +235,13 @@ class VisaLink:
             self.session.timeout = 2500
 
     def close(self):
+        if self._gpib:
+            from pyvisa.constants import RENLineOperation
+
+            # Even *IDN? can put a GPIB instrument in remote mode. Send GTL
+            # only to this address, never deassert REN for the entire bus.
+            with suppress(Exception):
+                self.session.control_ren(RENLineOperation.address_gtl)
         self.session.close()
 
     def remove_doubles(self, count, byte_order):

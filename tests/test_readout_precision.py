@@ -1,9 +1,11 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from gui_support import RECORDS, Monitor
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from dmm_monitor.readout import (
@@ -122,6 +124,189 @@ class RangeDisplayIntegrationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.qt = QApplication.instance() or QApplication([])
 
+    def test_overview_statistics_use_the_same_series_reset_and_relative_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = QSettings(str(Path(tmp, "prefs.ini")), QSettings.Format.IniFormat)
+            win = Monitor(preferences=settings)
+            self.addCleanup(win.close)
+            win.session = Session("dc")
+            win.base_units = True
+            win.show()
+            panel, table = win.panel, win.panel.overview_stats
+            interval = panel.trend_controls.interval
+            interval.setCurrentIndex(interval.findData(0.5))
+
+            def read(t, value):
+                win.series = win.session.append(Sample(t, value, "34401A", "VOLT:DC", "10 V", "V")).key
+                win.render()
+                self.qt.processEvents()
+
+            def numbers():
+                return [
+                    None if c.value.text() == "—" else float(c.value.text().replace(" ", ""))
+                    for c in table.cells.values()
+                ]
+
+            read(0, 3.0)
+            self.assertEqual(numbers(), [3, 3, 3, None, 0, None, None, None])
+            self.assertFalse(panel._extra.isVisible())
+            self.assertTrue(table.isVisible())
+            self.assertFalse(any(c.isChecked() for c in table.cells.values()))
+            average = table.cells["average"]
+            self.assertEqual(average.accessibleName(), "Avg")
+            tile = next(iter(panel.workspace.overview.tiles.values()))
+            self.assertIsNone(tile.trace.guide)
+            QTest.keyClick(average, Qt.Key.Key_Return)
+            self.assertEqual(tile.trace.guide[2:], (3.0,) * 4)
+            read(0.25, 4.0)
+            self.assertEqual(numbers(), [3, 3.5, 4, 0, 1, 0, 0.5, None])
+            read(0.5, 5.0)
+            self.assertEqual(numbers()[:6], [3, 4, 5, 1, 2, 1])
+            self.assertAlmostEqual(numbers()[6], (0.5 / 3) ** 0.5)
+            self.assertTrue(table.cells["trend_delta"].value.text().startswith("+"))
+            self.assertIn("500 ms", table.duration.text())
+            self.assertEqual(tile.trace.guide[2:], (4.0,) * 4)
+            QTest.keyClick(table.cells["peak_to_peak"], Qt.Key.Key_Space)
+            self.assertFalse(average.isChecked())
+            self.assertEqual(tile.trace.guide[2:], (3, 3, 5, 5))
+            QTest.mouseClick(average, Qt.MouseButton.LeftButton)
+            win.span = 0.25
+            win.rel = 3
+            win.render()
+            self.assertEqual(numbers(), [1, 1.5, 2, 0, 1, 0, 0.5, None])
+            self.assertEqual(tile.trace.guide[2:], (1.5,) * 4)
+            self.assertEqual(table.count.text(), "N   2")
+            win.session.reset_stats(win.series)
+            win.render()
+            self.assertIsNone(tile.trace.guide)
+            self.assertEqual(numbers(), [None] * 8)
+            self.assertEqual(len(win.session.samples), 3)
+            read(1, 6.0)
+            self.assertEqual(tile.trace.guide[2:], (3.0,) * 4)
+            average.click()
+            self.assertIsNone(tile.trace.guide)
+            average.click()
+            expected = numbers()
+            for mode in ("lanes", "overlay", "overview"):
+                panel.layout_buttons[mode].click()
+                self.assertTrue(table.isVisible())
+                self.assertTrue(panel.trend_controls.isVisible())
+                self.assertFalse(panel.standard_stats.isVisible())
+                self.assertFalse(panel._extra.isVisible())
+                self.assertEqual(table.active, "average")
+                self.assertEqual(numbers(), expected)
+                self.assertEqual(panel.workspace.selected[0].guide[2:], (3.0,) * 4)
+                self.assertEqual(interval.currentData(), 0.5)
+            win.set_chart("shared")
+            win.render()
+            self.assertFalse(panel.standard_stats.isVisible())
+            self.assertTrue(table.isVisible())
+            self.assertFalse(average.isChecked())
+            self.assertEqual(numbers(), expected)
+            self.assertFalse(panel.trend_controls.isVisible())
+            win.set_chart("chart")
+            win.render()
+            self.assertTrue(average.isChecked())
+
+    def test_overview_ns_uses_the_same_estimator_unit_and_wait_state_as_the_toolbar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = QSettings(str(Path(tmp, "prefs.ini")), QSettings.Format.IniFormat)
+            win = Monitor(preferences=settings)
+            self.addCleanup(win.close)
+            win.session = Session("dc")
+            win.show()
+            table = win.panel.overview_stats
+            ns = table.cells["ns"]
+
+            def read(i):
+                row = win.session.append(
+                    Sample(i / 10, 0.005 + (i % 23) * 1e-8, "34401A", "VOLT:DC", "1 V", "V")
+                )
+                win.series = row.key
+                win.feed_noise(row)
+
+            def legacy():
+                return win.measurement_frame("chart", win.span, 800, win.base_units, win.stat_digits, "NS")
+
+            read(0)
+            win.render()
+            estimator = win.band_noise[win.series]
+            self.assertFalse(estimator.ready)
+            self.assertEqual(f"{ns.name.text()}  {ns.value.text()}", legacy()["extra_label"])
+            ns.click()
+            tile = next(iter(win.panel.workspace.overview.tiles.values()))
+            self.assertIn("Waiting", tile.trace.annotation)
+            self.assertIsNone(tile.trace.guide)
+            self.assertFalse(tile.trace.smoothed)
+            for i in range(1, 350):
+                read(i)
+            self.assertTrue(estimator.ready)
+            value = estimator.value
+            for win.span in (5, 300, 86400):
+                for win.base_units in (True, False):
+                    win.render()
+                    reference = legacy()
+                    self.assertEqual(ns.name.text(), reference["extra_label"])
+                    self.assertEqual(ns.value.text(), reference["extra"])
+                    self.assertEqual(ns.unit.text(), reference["extra_unit"])
+                    self.assertIn(estimator.band_label, tile.trace.annotation)
+                    self.assertIn(reference["extra"] + " " + reference["extra_unit"], tile.trace.annotation)
+                    self.assertIs(win.band_noise[win.series], estimator)
+                    self.assertEqual(estimator.value, value)
+                    self.assertIsNone(tile.trace.guide)
+            win.span = 5
+            win.render()
+            for mode in ("lanes", "overlay", "overview"):
+                win.panel.layout_buttons[mode].click()
+                trace = win.panel.workspace.selected[0]
+                self.assertTrue(table.isVisible())
+                self.assertEqual(table.active, "ns")
+                self.assertIn(estimator.band_label, trace.annotation)
+                self.assertEqual(trace.band_radius, value)
+                self.assertTrue(trace.smoothed)
+                self.assertEqual(table.count.text(), "N   51")
+                table.cells["residual_rms"].click()
+                residual = win.panel.workspace.selected[0]
+                self.assertEqual(residual.smoothed, trace.smoothed)
+                self.assertGreater(residual.band_radius, 0)
+                self.assertFalse(residual.annotation)
+                ns.click()
+            ns.click()
+            self.assertFalse(tile.trace.annotation)
+            self.assertIsNone(tile.trace.band_radius)
+
+    def test_microvolt_noise_has_its_own_display_unit_on_a_ten_volt_signal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = QSettings(str(Path(tmp, "prefs.ini")), QSettings.Format.IniFormat)
+            win = Monitor(preferences=settings)
+            self.addCleanup(win.close)
+            win.session = Session("dc")
+            for i in range(10):
+                win.series = win.session.append(Sample(i, 10.0, "34401A", "VOLT:DC", "10 V", "V")).key
+            estimator = SimpleNamespace(ready=True, band_label="0.1–1 Hz", value=1.2344e-6)
+            win.band_noise[win.series] = estimator
+            table = win.panel.overview_stats
+            ns = table.cells["ns"]
+            ns.click()
+            for base_units in (False, True):
+                win.base_units = base_units
+                for mode in ("chart", "shared", "spectrum", "xy", "histogram"):
+                    win.set_chart(mode)
+                    win.render()
+                    self.assertEqual(win.panel._unit.text(), "V")
+                    self.assertEqual(table.cells["average"].unit.text(), "V")
+                    self.assertEqual((ns.value.text(), ns.unit.text()), ("1.234", "µV"))
+                    self.assertIn("1.234 µV", ns.toolTip())
+                    if mode == "chart":
+                        trace = win.panel.workspace.selected[0]
+                        self.assertEqual(trace.band_radius, estimator.value)
+                        self.assertIn("1.234 µV", trace.annotation)
+            for value, expected in ((75e-9, ("75", "nV")), (0.25e-9, ("<1", "nV")), (0.0025, ("2.5", "mV"))):
+                estimator.value = value
+                win.render()
+                self.assertEqual((ns.value.text(), ns.unit.text()), expected)
+                self.assertEqual(estimator.value, value)
+
     def test_temperature_uses_series_model_on_card_stats_and_plot(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings = QSettings(str(Path(tmp, "prefs.ini")), QSettings.Format.IniFormat)
@@ -139,7 +324,8 @@ class RangeDisplayIntegrationTests(unittest.TestCase):
             self.assertEqual((card.title, card.reading, card.unit), ("34970A", "24.850", "°C"))
             self.assertEqual(monitor.panel._reading.text(), "24.850")
             self.assertEqual(
-                [label.text() for label in monitor.panel._stat_values], ["24.848", "24.849", "24.850"]
+                [cell.value.text() for cell in monitor.panel.overview_stats.cells.values()],
+                ["24.848", "24.849", "24.850", "0.002", "0.002", "+0.002", "0.000", "—"],
             )
             messages = []
             monitor.message = messages.append

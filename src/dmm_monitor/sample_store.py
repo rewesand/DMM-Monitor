@@ -8,7 +8,7 @@ from collections import deque
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime
-from math import copysign
+from math import copysign, isfinite
 from operator import index as integer_index
 
 _BLOCK = 1024
@@ -193,6 +193,31 @@ class _PackedBlock:
             start = end
             packet += 1
 
+    def valid_points(self, start, stop):
+        """Read the two numeric columns directly, following Sample.time_seconds clock priority."""
+        starts = self.starts
+        packet = bisect_right(starts, start) - 1
+        for i in range(start, stop):
+            if packet + 1 < len(starts) and starts[packet + 1] == i:
+                packet += 1
+            flags = self.flags[i]
+            if flags & (1 | 4):  # Missing or overloaded. A latched warning alone is valid.
+                continue
+            if self.exceptions and i in self.exceptions:
+                row = self.exceptions[i]
+                time, value = row.time_seconds, row.value
+            else:
+                value = self.values[i]
+                if flags & 2:
+                    time = self.elapsed[packet]
+                    if time is None:
+                        stamp = self.stamps[packet]
+                        time = stamp.timestamp() if isinstance(stamp, datetime) else stamp
+                else:
+                    time = self.epochs[packet] + self.times[i]
+            if time is not None and isfinite(time):
+                yield time, value
+
 
 class PackedSeries(Sequence):
     """Keep the live tail as samples and seal older blocks into binary64 columns."""
@@ -230,16 +255,41 @@ class PackedSeries(Sequence):
         block, offset = divmod(i, _BLOCK)
         return self.blocks[block][offset]
 
-    def iter_range(self, start, stop):
+    def _block_ranges(self, start, stop):
         while start < stop:
             block_number, offset = divmod(start, _BLOCK)
+            # Keep this block alive even if the writer seals it during iteration.
             block = self.blocks[block_number]
             take = min(stop - start, _BLOCK - offset)
-            if isinstance(block, list):
-                yield from block[offset : offset + take]
-            else:
-                yield from block.iter_range(offset, offset + take)
+            yield block, offset, offset + take
             start += take
+
+    def iter_range(self, start, stop):
+        for block, offset, end in self._block_ranges(start, stop):
+            if isinstance(block, list):
+                yield from block[offset:end]
+            else:
+                yield from block.iter_range(offset, end)
+
+
+def valid_points(readings, start, stop):
+    """Yield finite-time, valid (time_seconds, value) pairs in the fixed index range [start, stop)."""
+    start, stop = max(start, 0), min(stop, len(readings))
+    ranges = (
+        readings._block_ranges(start, stop)
+        if isinstance(readings, PackedSeries)
+        else ((readings, start, stop),)
+    )
+    for block, offset, end in ranges:
+        if isinstance(block, _PackedBlock):
+            yield from block.valid_points(offset, end)
+        else:
+            for i in range(offset, end):
+                row = block[i]
+                if not row.overload and row.value is not None:
+                    time = row.time_seconds
+                    if time is not None and isfinite(time):
+                        yield time, row.value
 
 
 class SampleOrder(Sequence):

@@ -6,7 +6,7 @@ import csv
 import json
 import math
 from bisect import bisect_left
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from concurrent.futures import CancelledError
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -15,7 +15,8 @@ from threading import Event
 from typing import NamedTuple, Self
 from uuid import uuid4
 
-from dmm_monitor.sample_store import PackedSeries, SampleOrder, TrendIndex
+from dmm_monitor.sample_store import PackedSeries, SampleOrder, TrendIndex, valid_points
+from dmm_monitor.window_stats import WindowIndex, WindowStatistics
 
 
 class SeriesKey(NamedTuple):
@@ -149,6 +150,7 @@ class Session:
         self.samples: list[Sample] | SampleOrder = []
         self._series: dict[SeriesKey, list[Sample] | PackedSeries] = {}
         self._statistics: dict[SeriesKey, _StatisticsAccumulator] = {}
+        self._window_stats: dict[SeriesKey, WindowIndex] = {}
         self._unaligned: set[SeriesKey] = set()
         self._trend_blocks: dict[SeriesKey, TrendIndex] = {}
 
@@ -168,13 +170,24 @@ class Session:
         if key not in self._series:
             self._series[key] = []
             self._statistics[key] = _StatisticsAccumulator()
+            self._window_stats[key] = WindowIndex()
             self._trend_blocks[key] = TrendIndex()
         accumulator = self._statistics[key]
         accumulator.add(sample, recorded_latch)
         if accumulator.overload_latched != sample.overload_latched:
             sample = replace(sample, overload_latched=accumulator.overload_latched)
         readings = self._series[key]
-        if sample.model == "34410A" and sample.instrument_time is not None and isinstance(readings, list):
+        if isinstance(readings, list) and (
+            (sample.model == "34410A" and sample.instrument_time is not None)
+            or (
+                sample.model == "34401A"
+                and sample.mode == "VOLT:DC"
+                and sample.nplc == 0.02
+                and sample.range_label != "AUTO"
+                and sample.instrument_time is None
+                and sample.elapsed_s is not None
+            )
+        ):
             if isinstance(self.samples, list):
                 self.samples = SampleOrder(self.samples)
             packed = PackedSeries()
@@ -198,6 +211,8 @@ class Session:
                 if gap >= threshold or math.isclose(gap, threshold):
                     self._trend_blocks[key].breaks.append((len(readings), time_value))
         readings.append(sample)
+        if len(readings) % WindowIndex.block_size == 0:
+            self._window_stats[key].append_block(readings, key not in self._unaligned)
         if len(readings) % TrendIndex.block_size == 0 and key not in self._unaligned:
             self._trend_blocks[key].append_block(readings)
         if isinstance(self.samples, SampleOrder):
@@ -276,11 +291,33 @@ class Session:
         accumulator = self._statistics.get(key or self.latest_key)
         return accumulator.snapshot() if accumulator else Statistics()
 
+    def window_stats(
+        self,
+        key: SeriesKey | None = None,
+        *,
+        span: float = 0.0,
+        start_index: int = 0,
+        left_time: float | None = None,
+        end_time: float | None = None,
+    ) -> WindowStatistics:
+        """Use raw readings since reset within inclusive sample.time_seconds bounds."""
+        key = key or self.latest_key
+        if key not in self._series:
+            return WindowStatistics()
+        return self._window_stats[key].query(
+            self._series[key], key not in self._unaligned, span, start_index, left_time, end_time
+        )
+
+    def window_points(self, key: SeriesKey, start: int, stop: int) -> Iterator[tuple[float, float]]:
+        """Read valid points from the same raw half-open interval as window_stats."""
+        return valid_points(self._series[key], start, stop)
+
     def reset_stats(self, key: SeriesKey | None = None) -> None:
         """Reset the selected statistics and overload latch while keeping raw readings."""
         key = key or self.latest_key
         if key in self._statistics:
             self._statistics[key] = _StatisticsAccumulator()
+            self._window_stats[key].start = len(self._series[key])
 
 
 _CSV_FIELDS = (

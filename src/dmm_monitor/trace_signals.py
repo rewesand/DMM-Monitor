@@ -102,6 +102,11 @@ class Trace:
     last_x: float = 0.0
     nominal: float | None = None
     offline: bool = False
+    guide: tuple[float, float, float, float, float, float] | None = None
+    smoothed: tuple[tuple[tuple[float, float], ...], ...] = ()
+    marker_points: tuple[tuple[float, float], ...] = ()
+    band_radius: float | None = None
+    annotation: str = ""
 
     @property
     def scale_label(self):
@@ -134,16 +139,27 @@ class Trace:
         self.auto = setting.per_div is None
         self.offset = setting.offset
         if not self.auto:
-            self.center, self.per_div = setting.center, setting.per_div
-            return
+            self.per_div = setting.per_div
+            if setting.center is not None:
+                self.center = setting.center
+                return
         # A stopped channel may still have old points preceding the common window.
         values = [value for t, value in self.points if t >= left]
         if values:
             low, high = min(values), max(values)
             self.center = (low + high) / 2
+            if not self.auto:
+                # With more than four divisions of drift, keep the latest
+                # reading on screen. Lock the new level until the next reset.
+                if high - low > 4 * self.per_div:
+                    self.center = values[-1]
+                setting.center = self.center
+                return
             # Reserve enough headroom for the full ±0.5 division adjustment.
             target = max((high - low) / 2.8, abs(self.center) * 1e-8)
         else:
+            if not self.auto:
+                return  # Keep the manual scale pending until a valid reading arrives.
             target = 0.1 if self.unit in ("°C", "°F", "K") else 1
         self.per_div = next((v for v, _ in self.scales if v >= target), max(target, self.scales[-1][0]))
         if temperature_decimals(self.model, self.unit) is not None:
@@ -177,6 +193,7 @@ class TraceBoard:
         self.traces: dict[SignalKey, Trace] = {}
         self.focus = None
         self.hidden = set()
+        self.follow_active = False
         self.limits = (0.0, 1.0)
         self._settings = {}
         self._windows = {}
@@ -185,6 +202,8 @@ class TraceBoard:
     def toggle(self, key, *, solo=False):
         if key not in self.traces:
             return
+        # A manual edit starts with the channels currently shown by Active only.
+        self.follow_active = False
         if solo:
             self.hidden = set(self.traces) - {key}
             self.focus = key
@@ -195,24 +214,43 @@ class TraceBoard:
             self.hidden.add(key)
 
     def select(self, preset, active):
-        keys = list(self.traces)
-        if preset == "all":
+        if preset == "active":
+            self.follow_active = True
+            self.hidden = {key for key in self.traces if key[0] != active}
+        elif preset == "all":
+            self.follow_active = False
             self.hidden.clear()
-            return
-        if preset not in ("active", "first10"):
-            return
-        selected = keys[:10] if preset == "first10" else [k for k in keys if k[0] == active]
-        if selected:
-            self.hidden = set(keys) - set(selected)
-            if self.focus not in selected:
-                self.focus = selected[0]
+        elif preset == "first10":
+            self.follow_active = False
+            # Disconnected profiles must not consume any of the ten Overview slots.
+            available = [k for k, t in self.traces.items() if self.mode != "overview" or not t.offline]
+            if available:
+                self.hidden = set(self.traces) - set(available[:10])
 
     def set_scale(self, key, step):
         trace = self.traces.get(key)
         if trace and (step is None or step in dict(trace.scales)):
             setting = self._settings[key]
-            setting.center = trace.center if step is not None else None
+            has_data = trace.points and trace.points[-1][0] >= self.limits[0]
+            setting.center = trace.center if step is not None and has_data else None
             setting.per_div = step
+
+    def lane_targets(self):
+        if self.mode != "lanes":
+            return {}
+        return {
+            key: (trace.session, trace.series)
+            for key, trace in self.traces.items()
+            if trace.selected and trace.series is not None
+        }
+
+    def recenter_lanes(self, targets):
+        """Only recenter lanes still showing the series seen before confirmation."""
+        for key, source in self.lane_targets().items():
+            if targets.get(key) == source:
+                setting = self._settings[key]
+                setting.offset = 0.0
+                setting.center = None
 
     def set_offset(self, key, value):
         if key in self._settings and math.isfinite(value):
@@ -272,8 +310,12 @@ class TraceBoard:
             for device, signals in inputs.items()
             for channel, series in signals.items()
         }
+        # Card changes, reconnects and scanner reconfiguration all pass through
+        # here. Resolve the filter before computing the shared time window.
+        if self.follow_active:
+            self.hidden = {key for key in sources if key[0] != active}
         selected = [k for k in sources if k not in self.hidden]
-        if not selected and sources:
+        if not selected and sources and not self.follow_active:
             self.hidden.discard(next(iter(sources)))
             selected = [next(iter(sources))]
         if self.focus not in selected:
@@ -292,8 +334,6 @@ class TraceBoard:
                 name = " · ".join(filter(None, (channel, channel_name(key), name)))
             ref = view.rel if series == view.series else view.bases.get(series)
             color = colors[device] if len(inputs[device]) == 1 else self._color(key, colors)
-            if channel and len(selected) > 4 and key != self.focus:
-                color = "#82b2c8"
             trace = Trace(
                 key,
                 name,
@@ -309,8 +349,10 @@ class TraceBoard:
                 ref or 0.0,
             )
             traces[key] = trace
+            # A CSV opened explicitly is independent of the meter's connection.
+            archive = series is not None and not view.is_live_series
+            trace.offline = view.phase in ("offline", "connecting") and not archive
             if not series:
-                trace.offline = view.phase == "offline"
                 continue
             last = view.session.series_first(series, view.session.series_len(series) - 1)
             if last:
@@ -320,7 +362,8 @@ class TraceBoard:
                 trace.value = trace.format_value(
                     None if last.overload or last.value is None else last.value - trace.reference
                 )
-            if self.mode != "overview" and not trace.selected:
+            # Only plotted signals may contribute to the common time axis.
+            if not trace.selected or (self.mode == "overview" and trace.offline):
                 continue
             first = view.session.series_first(series, trace.start)
             if not first or first.time_seconds is None or not last or last.time_seconds is None:
@@ -343,8 +386,15 @@ class TraceBoard:
             trace.time_zero -= trace.first_x
             trace.last_x += trace.first_x
             right = max(right, trace.last_x)
-        left = max(0.0, right - span) if span else 0.0
-        self.limits = (left, max(right, left + 1e-6) if right else 1.0)
+        # A fixed time window fills from the left before scrolling. Leave the
+        # unused time empty, without extending samples, guides or statistics.
+        if span:
+            right = max(right, span)
+            left = right - span
+        else:
+            left = 0.0
+            right = max(right, 1e-6) if right else 1.0
+        self.limits = left, right
         # Discard caches for hidden or replaced series. Archive sessions can be very large.
         windows = {}
         density = 8 if self.mode == "overview" else max(1, min(5, len(selected) // 4))

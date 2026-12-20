@@ -1,6 +1,6 @@
 # DMM Monitor for Windows
 
-Version 0.4.2 · [Local API](api.md) · [Project and build instructions](../README.md)
+Version 0.4.5 · [Local API](api.md) · [Project and build instructions](../README.md)
 
 DMM Monitor shows readings from several multimeters in one window. Each instrument has its own measurement settings, pause control and recording folder.
 
@@ -29,6 +29,27 @@ Extract the entire Windows archive. Open the `DMM Monitor` folder and run `DMM M
 | 34970A | GPIB via VISA or the **34970A RS-232** preset |
 | 34970A with a 34970XE panel | **USB · VISA** for USBTMC or the **34970A CDC** preset for a COM port |
 
+### Connecting a 34401A through a USB–GPIB adapter
+
+1. Install the adapter's Windows driver and VISA runtime. For a Keysight 82357B, select **IO Interfaces → USB-GPIB** in Keysight IO Libraries Suite setup. If the suite is already installed, use **Repair** and keep your other interfaces selected. Check that the adapter is ready in Device Manager and that Keysight Connection Expert shows a GPIB interface.
+2. On the meter, open **E: I/O MENU**. Check **INTERFACE** (GPIB), **LANGUAGE** (SCPI) and **HP-IB ADDR**. Confirm changes with **Auto/Man (Enter)**. Use the meter's address, which must differ from the controller address. Address 31 is reserved for talk-only operation. Save any Math results before turning Math off.
+3. In **+ Add**, choose **GPIB · VISA / USB–GPIB adapter** and click **Refresh**. Select the meter or enter its address. If VISA lists one bus, entering `22` uses that bus. With multiple buses, enter the full address, for example `GPIB1::22::INSTR`. Check the target shown under **Test**.
+4. Click **Test** and check the returned model and firmware. Click **Add** to monitor readings. **Disconnect** releases the instrument and asks that meter to return to local control.
+
+If no bus appears, check the adapter driver and the active VISA provider. A Windows driver error such as Code 28 must be resolved before discovery can work. If the bus appears without the meter, check the cable, power, interface and address. You can enter a full VISA address even when automatic discovery is unavailable.
+
+### Front panel display on the 34401A
+
+When you connect a 34401A over GPIB or RS-232, DMM Monitor turns off its front panel display to increase throughput. The **Test** button only identifies the meter. Pausing, stopping a series, switching settings and hiding the app in the system tray keep the display off while the connection remains open.
+
+**Disconnect** or **Exit DMM Monitor** restores the previous display state and any custom message before releasing the instrument. If the connection is lost while the display is off, use **Local** and select **SYS MENU → DISPLAY → ON** on the meter. **ERROR** and **Shift** can still light up with the display off.
+
+### Fast DC voltage measurements on the 34401A
+
+For GPIB, choose **DCV**, a fixed range and **0.02 PLC**. Leave the pause between readings at zero. DMM Monitor then requests up to 32 readings at a time with zero trigger delay and the autozero mode you selected. Stop restores the original trigger delay and sample count. Autorange, a single reading, slower integration and RS-232 use individual requests.
+
+The status bar shows recent throughput in readings per second. The 34401A sends values without timestamps. DMM Monitor estimates individual times by spacing each batch evenly over its request interval. Pauses between batches remain visible. Allow for this timing uncertainty when interpreting spectra and X–Y plots. The 0.02 PLC setting controls integration time, which is only part of the total time per reading.
+
 ### Using the 34970XE panel
 
 In USBTMC mode, select VISA device `303A:4020`, interface 0. In USB Composite mode, select `303A:4022`, interface 1. VISA may still list the old address after a mode change. Use **Test** to verify the address. The identification and firmware version come from the HP 34970A. Click **Disconnect** to return control to the 34970XE panel.
@@ -52,7 +73,9 @@ Select a card on the right to expand its controls and show its reading and stati
 | Command | Effect on the selected instrument |
 | --- | --- |
 | **Pause / Resume** | Pause or continue the same series in the same file. |
-| **Stop / Start** | End the series and keep the connection open. Starting again creates a new series. |
+| **Stop** | End the series, close its CSV file and keep the instrument connected. The readings remain available for review. |
+| **Start** | Start a new series on a connected instrument in the Ready state. |
+| **Record / Stop REC** | Start or stop CSV recording. Measurements continue in a new series. |
 | **Disconnect** | End the series and release the instrument interface. |
 | **Reconnect** | Connect using the saved address. |
 | **Edit connection…** | Change the connection settings of a disconnected instrument and reconnect. |
@@ -85,11 +108,38 @@ To change the 34970A scan list, select the scanner, press **Ctrl+M** and check t
 
 The first time you open **Chart**, it shows **Overview**. DMM Monitor remembers the last layout you used. You can compare quantities with different units on one time axis, such as temperatures from several 34970A channels and voltage from a 34410A.
 
-1. Each **Overview** tile shows the latest reading and a small chart. Click a tile, a meter checkbox or a scanner channel number to include or exclude a signal. **These choices leave the scan list, current series and recording unchanged.** Hold **Ctrl** and click to select just one signal, then click others to add them. At least one signal stays selected.
-2. **On chart** shows how many signals are selected out of the total available. **All** selects every signal. **Active only** selects the channels of the active instrument. **First 10** selects the first ten signals in the list. To name a channel, right-click its number on the card and enter a **Channel name**. DMM Monitor saves the name. Clear the field to restore the default.
-3. Click **Compare** to open **Lanes**, with a separate plot for each signal. **Overlay** draws the curves together, each with its own Y scale. Two curves at the same height can represent different readings. Click **Overview** to return to the tiles.
-4. Click a lane, a curve or a signal name below the chart to highlight the channel and select its instrument. When many signals are visible or space is limited, use **Focus signal** to choose which curve to adjust below the chart.
+1. Choose signals in **Instruments**. Click a meter checkbox or scanner channel number to include or exclude a signal from all three layouts. Hold **Ctrl** and click to show just that signal. At least one signal stays selected. **These choices leave the scan list, current series and recording unchanged.**
+2. **On chart** counts the signals shown out of the total available in the current layout. **All** selects every signal. **Active only** follows the selected instrument card. Select a different card to show its channels in Overview, Lanes or Overlay. Choose **All**, **First 10** or change a checkbox or channel number to stop following the card. **First 10** selects the first ten available signals. To name a channel, right-click its number on the card and enter a **Channel name**. Clear the name to restore the default.
+3. Switch layouts above the chart. **Overview** shows a tile for each checked channel of a connected instrument or an open CSV file. Disconnecting hides its tiles until you reconnect. **Lanes** shows separate plots and **Overlay** combines curves with independent Y scales. Both can also display readings from disconnected instruments. Two curves at the same height can represent different readings.
+4. Clicking an Overview tile leaves the selection unchanged. In Lanes and Overlay, click the plot to position the time cursor. Use a signal name below the chart, the label to the left of a lane or **Focus signal** to choose a channel for statistics or scale adjustments.
 5. Set **Y scale** to **Auto** or choose a value per division, such as 1 V/div. **Y offset (div)** moves the curve up or down by up to half a division in steps of 0.1. Double-click the slider to reset the offset. In **Overlay**, `0 =` gives the value at the center line for each curve. Scale and offset affect only the display.
+
+### Measurement statistics
+
+In **Chart → Lanes**, both **Reset** and **Reset statistics** recenter all visible lanes vertically and set their Y offsets to zero. Each lane keeps **Auto** or its selected units per division. A manual scale centers once on the visible range, or on the latest valid reading if the range exceeds four divisions. An empty lane waits for valid data. Hidden channels keep their settings.
+
+**Reset** starts the selected channel's graph and statistics again. **Reset statistics** leaves the graph history in place. Both keep recorded samples and the other channels' statistics.
+
+The table follows the selected instrument in every plot mode. **Shared Y** and **Histogram** use the common time axis. **X–Y** uses the selected instrument's original readings within the chosen interval, including readings without a matching pair. **Spectrum** has its own **Time** setting. Its table covers readings in that interval, even if the spectrum uses a shorter stretch of usable timestamps.
+
+Overview, Lanes and Overlay share the same statistics table, smoothing interval and active guide. If the active instrument is unchecked, the table uses its own latest time window. Its guide returns when you include it again.
+
+Select an instrument or channel, then choose a **Time** window. The table uses the original valid readings in that interval, even when the graph combines points for display. **N** counts those readings. **Duration** is the actual time from the first to the last. A statistics reset excludes earlier readings. **REL** shifts the level values and guides by the same reference as the plot. **NS** is a separate streaming measurement.
+
+In **Chart**, click a cell or focus it and press **Enter** or **Space**. A border in the signal color identifies the active guide. Choose another cell to replace it, or press the same one again to switch it off. Other plot types show the values and restore the guide when you return to **Chart**. Guides leave the scale, acquisition and recording unchanged.
+
+| Statistic | Displayed value and guide |
+| --- | --- |
+| Min, Avg, Max | The lowest reading, arithmetic mean or highest reading. A horizontal line marks the level. Min and Max also mark the first occurrence of that extreme. |
+| Drift span | Highest minus lowest value of the smoothed trend. The guide shows this curve. |
+| Peak-to-Peak | Maximum minus minimum of the original readings. The band covers this full range. |
+| Trend Δ | Final minus initial value of the smoothed trend. Two markers identify those endpoints. |
+| Residual RMS | Root mean square of the differences between the readings and their smoothed levels. The band extends one residual RMS above and below the curve. |
+| NS | Band-limited RMS noise for DC voltage. The display scales the noise independently of the DC level, so a 10 V reading can show 1.234 µV of noise. The plot displays the frequency range and RMS, or the remaining warm-up time. When both NS and the moving median are available, the shaded band extends one NS reading above and below that median. Changing the chart window or smoothing interval leaves this streaming filter running. |
+
+**Smoothed trend** uses a centered moving median. At every original timestamp the app uses all valid readings within half the selected interval on either side, stopping at interruptions and the edges of the chart window. The app computes the three trend statistics before reducing the curve for display. Long gaps appear as breaks.
+
+**Auto** uses the actual coverage and sample spacing to choose an interval. With sufficient readings it selects about 20 seconds for a five-minute window and 30 minutes for a day. The dropdown shows the current interval. Select a different interval to adjust all three trend measurements together. Large windows update in the background. A dash means a result is unavailable.
 
 ### Reading values at a shared time
 
@@ -99,7 +149,13 @@ For each channel, DMM Monitor finds the nearest actual sample without interpolat
 
 ### Time window and other charts
 
-**Time** sets the viewing interval. In the **Chart** menu, choose **Shared Y** to use a common **Scale** for instruments measuring in the same base unit. The menu also offers **X–Y**, **Histogram** and **Spectrum** for amplitude spectral density.
+**Time** sets the viewing interval. A fixed interval fills from left to right. With **1 h** selected, the first 15 minutes occupy a quarter of the plot. After one hour the chart scrolls to show the latest hour. **All data** fits the available history to the full width. In the **Chart** menu, choose **Shared Y** to use a common **Scale** for instruments measuring in the same base unit. The menu also offers **X–Y**, **Histogram** and **Spectrum** for amplitude spectral density.
+
+**Spectrum** follows the selected card. Other running instruments can appear alongside it if they have the same unit and their channels are visible. Choose **Active only** in the chart to see just the selected instrument. Select a stopped instrument's card to review its last spectrum.
+
+The frequency axis ends at the highest calculated frequency across the visible spectra. **Nyquist** indicates half the measured sample rate for regular readings. With irregular timing, **Band limit** shows the last usable frequency of the selected instrument. A dashed line in its color marks that limit if another spectrum extends further. The app keeps the grid spacing stable through small timing changes, so the right edge can move without shifting the other frequency marks.
+
+In live **Spectrum**, **Reset statistics** clears the selected channel's statistics and restarts the displayed spectra without hiding the time history. **Reset** also restarts the selected time plot. Both keep recorded samples and leave the other instruments' statistics intact. The plot waits for at least 32 new usable readings from the selected instrument before drawing spectra again.
 
 Dense time plots preserve peaks and dips even when many samples fall within one pixel. Statistics and CSV exports use all original samples. After a long pause between timed 34410A bursts, the chart leaves a gap in the line. A gap does not imply zero voltage.
 

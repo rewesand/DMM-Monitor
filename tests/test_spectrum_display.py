@@ -151,10 +151,46 @@ class SpectrumDisplayTests(unittest.TestCase):
         irregular = self.frame()
         self.assertNotEqual(irregular.sample_rate, uniform.sample_rate)
         self.assertLess(irregular.frequencies[-1], 0.45 * irregular.sample_rate)
-        self.assertEqual(self.grid_signature(), initial)
+        graph, ticks, mains_x = self.grid_signature()
+        self.assertAlmostEqual(mains_x, initial[2])
+        self.assertEqual(graph.left(), initial[0].left())
+        self.assertLess(graph.right(), initial[0].right())
+        self.assertAlmostEqual(10 ** ticks[-1], irregular.frequencies[-1])
+        self.assertAlmostEqual(10 ** initial[1][-1], uniform.frequencies[-1])
         self.add_readings(5, 256, 80, epoch=5)
         self.frame()
         self.assertNotEqual(self.grid_signature()[1:], initial[1:])
+
+    def test_34401a_band_limit_ends_axis_at_last_bin_with_uneven_host_intervals(self):
+        # An average 105.6 readings/s with one long interval in every 32.
+        # The stable scale reserves room to 66 Hz but the usable data end near 20 Hz.
+        short = (32 / 105.6 - 0.020) / 31
+        t = 0.0
+        for i in range(8193):
+            if i:
+                t += short if i % 32 else 0.020
+            row = Sample(
+                None, math.sin(math.tau * 8 * t), "34401A", "VOLT:DC", "100 mV", "V", elapsed_s=t, nplc=0.2
+            )
+            self.monitor.series = self.monitor.session.append(row).key
+        result = self.frame()
+        plot = self.monitor.panel._plot
+        self.assertAlmostEqual(plot.spectrum_limits[1], 66)
+        self.assertAlmostEqual(result.frequencies[-1], 19.98046875, places=5)
+        graph, ticks, _ = self.grid_signature()
+        self.assertAlmostEqual(10 ** ticks[-1], result.frequencies[-1])
+        pos = QPoint(round(graph.right()) + 10, round(graph.center().y()))
+        with patch("PySide6.QtWidgets.QToolTip.showText") as tooltip:
+            plot.event(QHelpEvent(QEvent.Type.ToolTip, pos, plot.mapToGlobal(pos)))
+            tooltip.assert_not_called()
+
+        # A wider live comparison still needs its whole axis and must not
+        # provide cursor values on behalf of the selected meter.
+        peer = replace(result, frequencies=(1, 50), asd=(1e-6, 1e-7), sample_rate=100)
+        plot.set_traces([dict(spectrum=peer, color="#ffcc22", spectrum_limits=(0.02, 75))], 0)
+        _, ticks, _ = self.grid_signature()
+        self.assertAlmostEqual(10 ** ticks[-1], 50)
+        self.assertIs(plot._spectrum_hover[3], result)
 
     def test_graph_survives_pause_then_updates_at_new_rate(self):
         self.add_readings(0, 128, 40)
@@ -211,7 +247,8 @@ class SpectrumDisplayTests(unittest.TestCase):
                 plot.resize(width, height)
                 plot.spectrum = spectrum
                 plot.grab()
-                before = plot._spectrum_hover[0]
+                before, low, high, *_ = plot._spectrum_hover
+                pixels_per_decade = before.width() / (high - low)
                 for message in ("", "Previous spectrum · After pause · 12 of 32 samples"):
                     plot.spectrum = replace(
                         spectrum,
@@ -222,7 +259,12 @@ class SpectrumDisplayTests(unittest.TestCase):
                         asd=(2e-6, 8e-9, 3e-7),
                     )
                     plot.grab()
-                    self.assertEqual(plot._spectrum_hover[0], before)
+                    after, left, right, *_ = plot._spectrum_hover
+                    self.assertEqual(after.topLeft(), before.topLeft())
+                    self.assertEqual(after.height(), before.height())
+                    self.assertEqual(left, low)
+                    self.assertAlmostEqual(after.width() / (right - left), pixels_per_decade)
+                    self.assertAlmostEqual(10**right, 0.184)
 
     def test_bench_pause_boundary_survives_csv_export(self):
         self.add_readings(0, 2, 40)

@@ -34,11 +34,29 @@ class SeriesPresentation:
                 self.band_noise[key] = BandNoise(sample.nplc, sample.autozero)
             self.band_noise[key].add(sample.value, sample.time_seconds)
 
+    def reset_spectrum(self):
+        """Start a new FFT interval without trimming readings or the time plot."""
+        key = self.visible_series
+        if key is not None:
+            self.spectrum_starts[key] = self.session.series_len(key)
+        if self.spectrum_pending is not None:
+            self.spectrum_pending[-1].cancel()
+            self.spectrum_pending = None
+        self.spectrum_view = self.spectrum_result = None
+        self.spectrum_count = -1
+        self.spectrum_next_update = 0.0
+
+    def spectrum_start(self, key):
+        return max(self.resets.get(key, 0), self.spectrum_starts.get(key, 0))
+
+    def _spectrum_context(self, key, span):
+        return self.session, key, self.spectrum_start(key), span
+
     def calculate_spectrum(self, span, pool, show_error):
         changed = False
         key = self.series
-        start = self.resets.get(key, 0)
-        view = (self.session, key, start, span)
+        view = self._spectrum_context(key, span)
+        start = view[2]
         if self.spectrum_view != view:
             self.spectrum_view = view
             self.spectrum_result = None
@@ -86,7 +104,7 @@ class SeriesPresentation:
         self.spectrum_next_update = monotonic() + 1.0
         return changed
 
-    def spectrum_frequency_limits(self, key, last):
+    def spectrum_frequency_limits(self, key, last, result):
         source = "instrument" if last.instrument_time is not None else "host"
         timer = key.model == "34410A" and source == "instrument"
         mode = (
@@ -100,8 +118,11 @@ class SeriesPresentation:
             source,
         )
         reference = self.spectrum_reference_rates.get(mode)
-        result = self.spectrum_result
         rate = result.sample_rate if result and result.timing_source == source else None
+        if not timer and not (result and result.frequencies):
+            # A saved PC timing reference alone says nothing about the next
+            # usable frequency band. Wait for data after a reset.
+            return None
         if rate is None and timer:
             # Adjacent instrument timestamps are multiples of the confirmed SAMP:TIM.
             pair = self.session.series(key, limit=2)
@@ -204,10 +225,20 @@ class SeriesPresentation:
             "PP": stats.peak_to_peak,
         }[statistic_name]
         extra_name = statistic_name
+        extra_unit = unit
         if extra_name == "NS" and ns:
             extra_name += " " + ns.band_label
             if not ns.ready:
                 extra_name += f"  {int(ns.remaining)} s"
+        if statistic_name == "NS" and extra is not None:
+            # The DC level and its noise can be many orders of magnitude apart.
+            # Only scale the displayed noise. The estimator and band stay in volts.
+            divisor, extra_unit = engineering(abs(extra), key.unit)
+            extra_text = format_display_number(
+                extra / divisor, extra_unit, stat_digits, positive_limit=True, model=key.model
+            )
+        else:
+            extra_text = number(None if extra is None else extra / self.divisor, positive_limit=True)
         threshold = (self.config.get("threshold") or 10) if key.mode == "CONT" else None
         limit = self.range_limit()
         current_value = None if last.overload or last.value is None else last.value - reference
@@ -215,6 +246,9 @@ class SeriesPresentation:
         last_text, reading_unit = measurement_readout(current_value, key.unit, display_range, model=key.model)
         if threshold is not None and not last.overload and last.value is not None:
             last_text = ("CLOSED " if last.value < threshold else "OPEN ") + last_text
+        # A card or time selector can repaint before the next worker poll.
+        spectrum_view = self._spectrum_context(key, span) if chart == "spectrum" else None
+        spectrum = self.spectrum_result if spectrum_view and spectrum_view == self.spectrum_view else None
         series_rate = None
         if chart == "spectrum" and key.model == "34410A" and last.instrument_time is not None:
             first = self.session.series_first(key)
@@ -230,12 +264,15 @@ class SeriesPresentation:
             minimum=number(display(stats.minimum)),
             average=number(display(stats.average)),
             maximum=number(display(stats.maximum)),
-            extra=number(None if extra is None else extra / self.divisor, positive_limit=True),
+            extra=extra_text,
+            extra_unit=extra_unit,
             extra_label=extra_name,
-            spectrum=self.spectrum_result if chart == "spectrum" else None,
+            spectrum=spectrum,
             spectrum_unit=key.unit,
             spectrum_base_units=base_units,
-            spectrum_live_view=self.spectrum_view if chart == "spectrum" and self.is_live_series else None,
+            spectrum_live_view=spectrum_view if self.is_live_series else None,
             spectrum_series_rate=series_rate,
-            spectrum_limits=self.spectrum_frequency_limits(key, last) if chart == "spectrum" else None,
+            spectrum_limits=self.spectrum_frequency_limits(key, last, spectrum)
+            if chart == "spectrum"
+            else None,
         )
