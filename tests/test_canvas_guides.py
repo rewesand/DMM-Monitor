@@ -196,7 +196,7 @@ def test_overlay_all_bands_precede_all_curves_and_markers_follow_them(canvas, mo
 
     monkeypatch.setattr(trace_canvas, "draw_background", background)
     monkeypatch.setattr(trace_canvas, "draw_foreground", foreground)
-    monkeypatch.setattr(trace_canvas.MeasurementPlot, "_draw_run", lambda *args: order.append("curve"))
+    monkeypatch.setattr(canvas.renderer, "draw_run", lambda *args: order.append("curve"))
     canvas.set_traces(traces, "overlay", (0, 10))
     canvas.grab()
     assert order == ["band", "band", "curve", "curve", "markers", "markers"]

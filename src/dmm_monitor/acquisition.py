@@ -11,6 +11,7 @@ from threading import Event, Thread
 from uuid import uuid4
 
 from dmm_monitor.gpib_batch import GpibBatch
+from dmm_monitor.instrument_info import probe_information, read_information
 from dmm_monitor.instruments import (
     FUNCTIONS,
     MODELS,
@@ -21,8 +22,12 @@ from dmm_monitor.instruments import (
     connect,
 )
 from dmm_monitor.readout import format_upper_reading
+from dmm_monitor.self_test import run_self_test
 from dmm_monitor.session_data import CsvRecorder, Sample, recording_path
 from dmm_monitor.timed_acquisition import TimedAcquisition
+
+_INFORMATION = object()
+_SELF_TEST = object()
 
 
 def _failure_messages(error):
@@ -48,6 +53,17 @@ class Link(Thread):
         self.cancel = Event()
         self.closing = Event()
         self.pause_requested = Event()
+        self._probe_only = False
+
+    def request_information(self):
+        self.requests.put(_INFORMATION)
+
+    def request_self_test(self, identity):
+        self.requests.put((_SELF_TEST, identity))
+
+    def start_probe(self):
+        self._probe_only = True
+        self.start()
 
     def begin(self, config, *, paused=False):
         self.cancel.clear()
@@ -63,6 +79,9 @@ class Link(Thread):
         self.requests.put(None)
 
     def run(self):
+        if self._probe_only:
+            self.events.put(("information", probe_information(self.selection)))
+            return
         meter = None
         failures = []
         try:
@@ -81,6 +100,12 @@ class Link(Thread):
                 config = self.requests.get()
                 if config is None or self.closing.is_set():
                     break
+                if config is _INFORMATION:
+                    self.events.put(("information", read_information(meter, ready=True)))
+                    continue
+                if isinstance(config, tuple) and config[0] is _SELF_TEST:
+                    self.events.put(("self_test", run_self_test(meter, config[1])))
+                    continue
                 self.acquire(meter, config)
         except Exception as error:
             failures = _failure_messages(error)

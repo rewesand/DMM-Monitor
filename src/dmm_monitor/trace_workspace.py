@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from dmm_monitor.panel_controls import _fit_number, _font, _reading_font, _reading_html
 from dmm_monitor.trace_canvas import TraceCanvas
 from dmm_monitor.trace_guides import _plot_runs, draw_background, draw_foreground
+from dmm_monitor.trace_renderer import TraceRenderer
 
 _STYLE = """
 QWidget#traceWorkspace, QWidget#traceTiles, QScrollArea { background: #000000; }
@@ -84,6 +85,7 @@ def _spark_lines(points, breaks, limits, area):
 class _Tile(QWidget):
     def __init__(self, parent):
         super().__init__(parent)
+        self.renderer = parent.renderer
         self.release()
 
     def release(self):
@@ -173,15 +175,15 @@ class _Tile(QWidget):
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.drawEllipse(vertices[0], 2.2, 2.2)
             else:
-                painter.setPen(QPen(ink, 1.4 if len(vertices) <= 96 else 0))
-                painter.setRenderHint(QPainter.RenderHint.Antialiasing, len(vertices) <= 96)
-                painter.drawPolyline(vertices)
+                painter.setPen(ink)
+                self.renderer.draw(painter, vertices)
         draw_foreground(painter, area, self._project, trace, trend)
 
 
 class _Overview(QWidget):
-    def __init__(self):
+    def __init__(self, renderer):
         super().__init__()
+        self.renderer = renderer
         self.setObjectName("traceTiles")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.tiles = {}
@@ -375,8 +377,9 @@ class TraceWorkspace(QWidget):
     scale_requested = Signal(object, object)
     offset_requested = Signal(object, float)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, renderer=None):
         super().__init__(parent)
+        renderer = renderer or TraceRenderer()
         self.setObjectName("traceWorkspace")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setStyleSheet(_STYLE)
@@ -391,7 +394,7 @@ class TraceWorkspace(QWidget):
         self.empty.setFont(_font(14))
         self.empty.setWordWrap(True)
         self.stack.addWidget(self.empty)
-        self.overview = _Overview()
+        self.overview = _Overview(renderer)
         self.grid_scroll = _scroll(self.overview)
         self.stack.addWidget(self.grid_scroll)
 
@@ -400,7 +403,7 @@ class TraceWorkspace(QWidget):
         body = QVBoxLayout(self.details)
         body.setSpacing(0)
         body.setContentsMargins(0, 0, 0, 0)
-        self.canvas = TraceCanvas()
+        self.canvas = TraceCanvas(renderer=renderer)
         self.canvas.focus_requested.connect(self.focus_requested)
         self.canvas.cursor_changed.connect(self._set_cursor)
         self.scroll = _scroll(self.canvas)

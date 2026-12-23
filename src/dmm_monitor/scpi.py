@@ -32,7 +32,7 @@ class ScpiSession:
         self._channels = None
         self._line_hz = None
 
-    def _query(self, command, timeout=2.5, reply_limit=None):
+    def _query(self, command, timeout=2.5, reply_limit=None, *, allow_empty=False):
         if self._closed or self._unsynchronized:
             raise InstrumentError("The instrument session must be reopened.")
         try:
@@ -43,7 +43,7 @@ class ScpiSession:
         except Exception as exc:
             self._unsynchronized = True
             raise InstrumentError(f"{command}: {exc}") from exc
-        if not reply:
+        if not reply and not (allow_empty and reply == ""):
             self._unsynchronized = True
             raise InstrumentError(f"No data returned for {command}.")
         return reply

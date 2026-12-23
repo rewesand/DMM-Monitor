@@ -284,7 +284,9 @@ def dispatch_request(window, method, path, data):
                 or (window.phase == "stopping" and window.pending_config is not None)
             ):
                 window.stop()
-            elif path == "/v1/disconnect" and window.link and window.phase != "disconnecting":
+            elif (
+                path == "/v1/disconnect" and window.link and window.phase not in ("disconnecting", "testing")
+            ):
                 window.disconnect()
             else:
                 raise ApiError(409, "The instrument is not in the required state.")

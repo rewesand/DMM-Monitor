@@ -1,6 +1,6 @@
 # DMM Monitor for Windows
 
-Version 0.4.5 · [Local API](api.md) · [Project and build instructions](../README.md)
+Version 0.5.4 · [Local API](api.md) · [Project and build instructions](../README.md)
 
 DMM Monitor shows readings from several multimeters in one window. Each instrument has its own measurement settings, pause control and recording folder.
 
@@ -78,10 +78,45 @@ Select a card on the right to expand its controls and show its reading and stati
 | **Record / Stop REC** | Start or stop CSV recording. Measurements continue in a new series. |
 | **Disconnect** | End the series and release the instrument interface. |
 | **Reconnect** | Connect using the saved address. |
+| **Information…** | Show identity, firmware, address and calibration details for this card. |
+| **Self-Test…** | Review the safety requirements and run a full test on a Ready instrument. |
 | **Edit connection…** | Change the connection settings of a disconnected instrument and reconnect. |
 | **Remove…** | Remove the card after disconnecting and confirming. Files on disk stay intact. |
 
 DMM Monitor saves the instrument list, order, names, colors and settings. On the next launch, saved instruments stay offline until you click **Reconnect**. If an address is already in the list, select its card and reconnect there.
+
+### Instrument information
+
+Select the card and choose **… → Information…**. The manufacturer, model, serial number and firmware come from the instrument identification reply. The VISA address may contain the serial number of a USB bridge. A missing instrument serial number is shown as **Unavailable**.
+
+- **Ready** reads the calibration count, stored message and protection state on the existing connection. **Refresh** repeats this read.
+- **Live**, **Recording** and **Paused** show the available identification and any calibration details read during this connection. The dialog sends no commands while a series is active.
+- **Offline** shows saved details. For a tested 34410A on direct USB, **Refresh** checks the serial number and reads the idle instrument without starting a series. Other interfaces require a connected instrument in **Ready**.
+
+The count tracks individual calibration points. A single service can add many counts. The stored message is free text. These models do not supply a separate verified date or certificate through these queries. On a 34970A, calibration information applies to the instrument across all channels.
+
+Operating details are queried only in **Ready**. Open **Information…** after a series ends, or click **Refresh** when the instrument is ready. Stored details are marked with the time of the last read.
+
+| Field | Supported instruments |
+| --- | --- |
+| Input terminals | Front or Rear on 34410A and 34401A |
+| ADC line reference | 34410A and 34970A. This is the nominal 50 or 60 Hz reference for integration. |
+| Elapsed Time Hours | 34410A with verified firmware `2.43-2.35-0.09-46-09` or `2.43-2.40-0.09-46-09`. The diagnostic query is undocumented and disabled for other revisions. |
+| Internal temperature | Unavailable. No verified query for the current electronics temperature on these models. |
+
+### Self-Test
+
+Choose **… → Self-Test…** on the intended **Ready** card. Check the name, identity and address. A paused series is still active. The app never ends a series to run the test.
+
+**De-energize the circuit and disconnect all signals before testing.** Disconnect leads from both front and rear inputs on a bench meter. Disconnect field wiring and loads on every scanner module. Observe the instrument manual and the warning for your model. Confirm the conditions in the dialog and choose **Run Self-Test**. The app checks identification and internal reading count before sending a single `*TST?`. If readings are present, the test is blocked.
+
+| Model | Effects of the full test | Reply timeout |
+| --- | --- | --- |
+| [34410A](https://www.keysight.com/qa/en/assets/9018-05586/user-manuals/9018-05586.pdf#page=86) | The instrument resets working settings and clears its internal readings. | 45 s |
+| [34401A](https://www.rftesolutions.com/pdf/meters/multimeters/34401A--Users_Guide.pdf#page=92) | Test results replace the internal reading memory. | 45 s |
+| [34970A](https://documentation.help/Keysight-34970A-34972A/documentation.pdf#page=522) | Relays may switch. The mainframe resets working settings. The test does not verify 34970XE panel firmware. | 75 s |
+
+**PASS** and **FAIL** reflect responses 0 and 1. On failure the dialog includes the status byte when available. It leaves the error queue intact for troubleshooting. A timeout means the result is unknown. The instrument may still be testing. Keep signals disconnected until the test finishes and check the instrument before reconnecting. The app never retries a test automatically.
 
 ## Measurement settings and recording
 
@@ -113,6 +148,8 @@ The first time you open **Chart**, it shows **Overview**. DMM Monitor remembers 
 3. Switch layouts above the chart. **Overview** shows a tile for each checked channel of a connected instrument or an open CSV file. Disconnecting hides its tiles until you reconnect. **Lanes** shows separate plots and **Overlay** combines curves with independent Y scales. Both can also display readings from disconnected instruments. Two curves at the same height can represent different readings.
 4. Clicking an Overview tile leaves the selection unchanged. In Lanes and Overlay, click the plot to position the time cursor. Use a signal name below the chart, the label to the left of a lane or **Focus signal** to choose a channel for statistics or scale adjustments.
 5. Set **Y scale** to **Auto** or choose a value per division, such as 1 V/div. **Y offset (div)** moves the curve up or down by up to half a division in steps of 0.1. Double-click the slider to reset the offset. In **Overlay**, `0 =` gives the value at the center line for each curve. Scale and offset affect only the display.
+
+Traces keep their line width and smoothing as you change the time window or display scale. During fast acquisition, the chart can reduce repeated strokes within each screen column while retaining peaks. Recording, statistics and cursor lookup use the original readings.
 
 ### Measurement statistics
 

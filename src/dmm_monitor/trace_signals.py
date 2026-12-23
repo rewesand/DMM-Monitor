@@ -271,15 +271,20 @@ class TraceBoard:
         self.traces.clear()
         self._windows.clear()
 
-    def _window(self, trace, span, width):
+    def _window(self, trace, left, width):
         series = trace.series
         session = trace.session
+        # A slower channel can end well before the right edge. Reduce from
+        # the shared left edge, caching until it crosses another raw reading.
+        edge = trace.start
+        if left > trace.first_x:
+            edge = session.series_edge(series, trace.start, left + trace.time_zero)
         cache_key = (
             session,
             series,
             session.series_len(series),
             trace.start,
-            span,
+            edge,
             width,
             trace.time_zero,
             trace.reference,
@@ -287,8 +292,10 @@ class TraceBoard:
         cached = self._windows.get(trace.key)
         if cached and cached[0] == cache_key:
             return cached
-        samples = session.series_window(series, trace.start, span, plot_width=width)
-        gaps = session.series_breaks(series, trace.start, span)
+        samples = session.series_window(series, edge, plot_width=width)
+        if edge > trace.start:
+            samples.insert(0, session.series_first(series, edge - 1))
+        gaps = session.series_breaks(series, max(trace.start, edge - 1))
         points = []
         interrupted = False
         breaks = [t - trace.time_zero for t in gaps]
@@ -400,7 +407,7 @@ class TraceBoard:
         density = 8 if self.mode == "overview" else max(1, min(5, len(selected) // 4))
         for key, trace in traces.items():
             if key in origins and trace.last_x >= left:
-                visible = windows[key] = self._window(trace, span, max(24, width // density))
+                visible = windows[key] = self._window(trace, left, max(24, width // density))
                 _, trace.points, trace.breaks = visible
             context = trace.unit, trace.session.session_id, trace.reference
             setting = self._settings.get(key)

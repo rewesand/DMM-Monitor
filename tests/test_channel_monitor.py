@@ -75,6 +75,25 @@ def test_dense_trace_uses_actual_readings_at_cursor_and_skips_acquisition_gaps()
     assert v.session.series_len(v.series) == 5001
 
 
+def test_common_window_keeps_first_visible_peak_when_another_meter_advances():
+    board = TraceBoard()
+    a, b = scanner(), scanner()
+    for i in range(4096):
+        insert(a, 1000 + i, {64: 100, 66: 50, 70: -60}.get(i, 0), 101, i)
+    insert(b, 1000, 0, 102, 0)
+    before = a.session.stats()
+    for t, expected_left, peak in ((4095, 55, 100), (4105, 65, 50)):
+        insert(b, 1000 + t, 0, 102, t)
+        first, _ = frames(board, {"a": a, "b": b}, span=4040, width=140)
+        left = board.limits[0]
+        assert left == expected_left
+        visible = [value for time, value in first.points if time >= left]
+        assert min(visible) == -60
+        assert max(visible) == peak
+        assert first.points[0][0] == left - 1
+        assert a.session.stats() == before
+
+
 def test_visibility_filter_skips_work_and_resets_after_replacing_history():
     board = TraceBoard()
     a, b = scanner(), scanner()

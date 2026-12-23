@@ -475,6 +475,7 @@ class MeasurementWindow(QMainWindow, SeriesPresentation):
         caption = {
             "offline": "Archive" if key else "Disconnected",
             "ready": "Ready",
+            "testing": "Self-Test in progress…",
             "running": "Recording",
             "starting": "Configuring",
             "connecting": "Connecting…",

@@ -37,6 +37,7 @@ from dmm_monitor.panel_controls import (
 )
 from dmm_monitor.plots import MeasurementPlot, SpectrumScale
 from dmm_monitor.spectrum import Spectrum
+from dmm_monitor.trace_renderer import TraceRenderer
 from dmm_monitor.trace_signals import LAYOUTS
 from dmm_monitor.xy_plot import XYPlot
 
@@ -111,7 +112,8 @@ class Panel(QWidget):
         self._colors = {}
         self.rack = None
         self.controls = {}
-        self._plot = MeasurementPlot()
+        self.trace_renderer = TraceRenderer()
+        self._plot = MeasurementPlot(renderer=self.trace_renderer)
         self.workspace = None
         self.xy = XYPlot()
         self.xy.hide()

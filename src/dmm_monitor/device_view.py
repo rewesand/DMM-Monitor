@@ -44,6 +44,7 @@ class DeviceView(SeriesPresentation):
     awaiting_new_series: bool = False
     held: bool = False
     configuring: bool = False
+    self_test_available: bool = False
     rel: float | None = None
     bases: dict = field(default_factory=dict)
     resets: dict = field(default_factory=dict)
@@ -72,6 +73,7 @@ class DeviceView(SeriesPresentation):
         self.engine_session = node.session.session_id
         self.phase, self.model = node.phase, node.model
         self.configuring = node.pending_config is not None
+        self.self_test_available = node.can_self_test()
         self.last_link_error = node.last_link_error
         self.selection = node.saved_connection()
         self.identity = node.identity
@@ -118,6 +120,7 @@ class DeviceView(SeriesPresentation):
             self.identity,
             self.selection,
             self.configuring,
+            self.self_test_available,
             self.last_link_error,
             self.noise_offset,
         )

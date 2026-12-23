@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.4
+
+- Keep live traces antialiased at two logical pixels across window lengths and display scales. Overview, Lanes, Overlay, Shared Y and Spectrum share a renderer that limits repeated strokes under load using active acquisition rates and measured drawing time. Raw samples, statistics and recordings are unchanged.
+- Preserve visible peaks at the edge of a long chart window when a larger peak has just scrolled out of view, including when meters update at different rates.
+
+## 0.5.3
+
+- **Information…** now reads operating hours on the 34410A with firmware `2.43-2.35-0.09-46-09` as well as `2.43-2.40-0.09-46-09`. The query still requires an idle, connected instrument.
+
+## 0.5.2
+
+- **Information…** shows terminal selection, ADC line reference and elapsed hours when supported by the selected meter and firmware.
+- **Self-Test…** adds an explicit safety confirmation and background diagnostics for Ready instruments. The dialog warns about each model's reset or memory effects and blocks a test if readings are stored in the instrument.
+
+## 0.5.1
+
+- Open **Information…** from an instrument card to see identification, interface, address and read-only calibration details. An active or paused series continues without additional SCPI traffic. A verified USB 34410A also supports an offline refresh.
+
 ## 0.5.0
 
 - Update the measurement interface, including readout fonts, chart controls, and noise and trend statistics.

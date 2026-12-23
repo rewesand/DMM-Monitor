@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QWidget
 from dmm_monitor.panel_controls import _font, _reading_font, _reading_html
 from dmm_monitor.plots import MeasurementPlot
 from dmm_monitor.trace_guides import draw_background, draw_foreground
+from dmm_monitor.trace_renderer import TraceRenderer
 
 _BACKGROUND = QColor("#000000")
 _MUTED = QColor("#a7bed1")
@@ -91,8 +92,9 @@ class TraceCanvas(QWidget):
     focus_requested = Signal(object)
     cursor_changed = Signal(object)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, renderer=None):
         super().__init__(parent)
+        self.renderer = renderer or TraceRenderer()
         self.setMinimumSize(250, 174)
         self.setAccessibleName("Channel chart")
         self.setAccessibleDescription(
@@ -128,8 +130,8 @@ class TraceCanvas(QWidget):
             )
             for t in traces
         )
-        if self._signature != (mode, limits, signature):
-            self._signature = (mode, limits, signature)
+        if self._signature != (mode, limits, signature, self.renderer.compact):
+            self._signature = (mode, limits, signature, self.renderer.compact)
             self._layer = None
             notes = [f"{t.label} · {t.annotation}" for t in traces if getattr(t, "annotation", None)]
             self.setToolTip(_reading_html("\n\n".join(notes)))
@@ -335,7 +337,7 @@ class TraceCanvas(QWidget):
             y_pixel = self._y_pixel(trace, band)
             for run in _runs(trace, *self.limits):
                 visible = MeasurementPlot._envelope(run, *self.limits, max(1, round(box.width())))
-                MeasurementPlot._draw_run(painter, visible, x_pixel, y_pixel)
+                self.renderer.draw_run(painter, visible, x_pixel, y_pixel)
             painter.setClipping(False)
         for band, project, trace, trend in guides:
             draw_foreground(painter, band, project, trace, trend)

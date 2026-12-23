@@ -49,7 +49,8 @@ This builds the Windows ZIP, a source ZIP from `git archive HEAD`, the wheel and
 | Instrument list, persistent profiles and session transitions | `registry.py`, `device_names.py`, `device_profiles.py`, `device_engine.py`, `measurement_preferences.py` |
 | Desktop commands and views | `engine_gui.py`, `device_view.py`, `instrument_dock.py`, `measurement_window.py`, `connection_dialog.py`, `dialogs.py` |
 | Readouts, plots and quick controls | `frontpanel.py`, `panel_controls.py`, `plots.py`, `meter_card.py`, `measurement_controls.py` |
-| Channel selection, Overview, Lanes, Overlay and time cursor | `trace_signals.py`, `trace_workspace.py`, `trace_canvas.py` |
+| Channel selection, Overview, Lanes, Overlay and time cursor | `trace_signals.py`, `trace_workspace.py`, `trace_canvas.py`, `trace_renderer.py` |
+| Instrument information and self-tests | `instrument_info.py`, `information_dialog.py`, `self_test.py`, `self_test_dialog.py` |
 | X–Y source selection, pairing, fitting and export | `axis_controls.py`, `xy.py`, `xy_plot.py`, `xy_export.py` |
 | Hardware and transports | `instruments.py`, `acquisition.py`, `transport.py`, `scpi.py`, `instrument_driver.py`, `capabilities.py`, `timed_acquisition.py` |
 | Recording, display data and analysis | `session_data.py`, `sample_store.py`, `series_presentation.py`, `spectrum.py` |

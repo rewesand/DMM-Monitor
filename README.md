@@ -25,12 +25,14 @@ Monitor, compare and record several bench multimeters in one Windows application
 
 | Model | Interface | Notes |
 | --- | --- | --- |
-| Agilent 34410A | USB, LAN or GPIB via VISA | Includes timed DC voltage acquisition |
+| Agilent / Keysight 34410A | USB, LAN or GPIB via VISA | Includes timed DC voltage acquisition |
 | HP / Agilent 34401A | GPIB via VISA or RS-232 | Choose **GPIB** for a [USB–GPIB adapter](docs/guide.md#connecting-a-34401a-through-a-usbgpib-adapter) or **34401A RS-232** for a COM port |
 | HP / Agilent 34970A | GPIB via VISA or RS-232 | Channels depend on the installed module and function |
 | 34970A with a 34970XE panel | USBTMC via VISA or USB CDC | Reports the underlying 34970A identity. See [panel setup](docs/guide.md#using-the-34970xe-panel) |
 
 To add inputs on a 34970A, select the existing scanner card, press **Ctrl+M** and check **Installed module channels**. Choose **Apply changes** during a scan or **Start measurement** when idle. All inputs in a scan share one measurement configuration. Right-click a channel number on the card to name it.
+
+Open **… → [Information…](docs/guide.md#instrument-information)** on a card to check its identity, firmware and supported calibration details. With the instrument in **Ready**, you can refresh operating details or open **[Self-Test…](docs/guide.md#self-test)**. Read the model-specific warnings before confirming a self-test.
 
 ## Comparing signals
 

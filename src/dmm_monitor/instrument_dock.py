@@ -61,6 +61,9 @@ _BAR_BUTTONS = (
     ("record", "record", "Record", 154),
 )
 _MENU = (
+    ("information", "Information…"),
+    ("self_test", "Self-Test…"),
+    None,
     ("configure", "Measurement settings…"),
     ("stop", "Stop"),
     ("link", "Disconnect"),
@@ -419,6 +422,7 @@ class InstrumentDock(QDockWidget):
             item.recording,
             item.saved,
             item.busy,
+            item.can_self_test,
             item.editable,
             item.error,
             self._online,
@@ -434,7 +438,7 @@ class InstrumentDock(QDockWidget):
         ready = item.phase == "ready"
         offline = item.phase == "offline"
         available = self._online and not item.busy
-        can_link = self._online and item.phase != "disconnecting"
+        can_link = self._online and item.phase not in ("disconnecting", "testing")
         hold = self.buttons["hold"]
         hold.symbol = "play" if item.paused else "pause"
         hold.setText("Resume" if item.paused else "Pause")
@@ -482,6 +486,7 @@ class InstrumentDock(QDockWidget):
         self.actions["edit"].setVisible(item.saved)
         self.actions["stop"].setVisible(not offline)
         enabled = {
+            "self_test": available and ready and item.can_self_test,
             "remove": available and offline and item.saved,
             "rename": available and item.saved,
             "up": available and index > 0,

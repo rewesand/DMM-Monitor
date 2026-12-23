@@ -121,8 +121,9 @@ class EngineHub(QObject):
         serial = serial_number(identity)
         if serial:
             for key, other in self.devices.items():
-                if key != exclude and other.link is not None and other.model == model:
-                    if serial_number(other.identity) == serial:
+                if key != exclude and other.worker is not None and other.model == model:
+                    identity = other.identity or other.saved_connection().get("identity", "")
+                    if serial_number(identity) == serial:
                         return key
         return None
 
@@ -195,6 +196,8 @@ class EngineHub(QObject):
 
     def _edit(self, key, route, data):
         node = self.devices[key]
+        if route in ("clear", "remove") and node.information_pending:
+            raise ApiError(409, "Wait for the information read to finish.")
         if data.get("session_id") != node.session.session_id:
             raise ApiError(409, "Supply the current instrument session_id.")
         if route == "rename":
@@ -263,7 +266,7 @@ class EngineHub(QObject):
         if (
             self.want_close
             and not self._shutdown_announced
-            and all(node.link is None for node in self.devices.values())
+            and all(node.worker is None for node in self.devices.values())
         ):
             self._shutdown_announced = True
             self.shutdown_complete.emit()

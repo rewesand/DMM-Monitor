@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QToolTip,
     QWidget,
@@ -23,6 +23,7 @@ from dmm_monitor.readout import (
     voltage_display_quantum,
 )
 from dmm_monitor.spectrum import MAX_FFT_WINDOW, Spectrum
+from dmm_monitor.trace_renderer import TraceRenderer
 
 _GRID = "#285544"
 _FRAME = "#447560"
@@ -109,8 +110,9 @@ class _Trace:
 
 
 class MeasurementPlot(QWidget):
-    def __init__(self):
+    def __init__(self, *, renderer=None):
         super().__init__()
+        self.renderer = renderer or TraceRenderer()
         self.setAccessibleName("Measurement chart")
         self.setMinimumSize(270, 165)
         self.has_measurements = False
@@ -283,7 +285,11 @@ class MeasurementPlot(QWidget):
         buckets = {}
         factor = pixels / (end - start)
         for index, (x, y) in enumerate(points):
-            column = min(pixels - 1, max(0, int((x - start) * factor)))
+            # Clip neighbours must not compete with visible peaks for the edge bins.
+            if x < start or x > end:
+                column = -1 if x < start else pixels
+            else:
+                column = min(pixels - 1, int((x - start) * factor))
             if column not in buckets:
                 buckets[column] = [index, index, index, index]
                 continue
@@ -336,25 +342,7 @@ class MeasurementPlot(QWidget):
         pixels = max(1, round(width))
         for run in self._trace_runs(points, breaks):
             visible = self._envelope(run, x_low, x_high, pixels)
-            self._draw_run(painter, visible, x_pixel, y_pixel)
-
-    @staticmethod
-    def _draw_run(painter, visible, x_pixel, y_pixel):
-        vertices = QPolygonF([QPointF(x_pixel(x), y_pixel(y)) for x, y in visible])
-        if len(visible) == 1:
-            painter.drawEllipse(vertices[0], 2.5, 2.5)
-            return
-        # A thick, antialiased path with thousands of nearly vertical joins
-        # can block the Qt rasterizer for seconds. A cosmetic pen uses the
-        # single-pixel line rasterizer even on a high-DPI screen.
-        painter.save()
-        if len(visible) > 96:
-            pen = painter.pen()
-            pen.setWidth(0)
-            painter.setPen(pen)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        painter.drawPolyline(vertices)
-        painter.restore()
+            self.renderer.draw_run(painter, visible, x_pixel, y_pixel)
 
     @staticmethod
     def _log_ticks(low: float, high: float, max_ticks: int) -> list[float]:

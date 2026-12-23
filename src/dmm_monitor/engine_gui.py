@@ -17,6 +17,7 @@ from dmm_monitor.axis_controls import AxisControls
 from dmm_monitor.device_profiles import MAIN_DEVICE, DevicePreferences
 from dmm_monitor.device_view import DeviceView, use_selected_device
 from dmm_monitor.dialogs import ConnectionDialog
+from dmm_monitor.information_dialog import InformationDialog
 from dmm_monitor.instrument_dock import InstrumentDock, InstrumentItem
 from dmm_monitor.local_api import ApiError
 from dmm_monitor.measurement_controls import control_values
@@ -25,6 +26,7 @@ from dmm_monitor.measurement_window import CONTROL_KEYS, MODES, MeasurementWindo
 from dmm_monitor.panel_controls import DEVICE_COLORS, device_color
 from dmm_monitor.registry import EngineHub
 from dmm_monitor.residuals import OverviewAnalysis, StatisticsSource, apply_guide
+from dmm_monitor.self_test_dialog import SelfTestDialog
 from dmm_monitor.trace_signals import LAYOUTS, TraceBoard
 from dmm_monitor.trace_workspace import TraceWorkspace
 
@@ -63,7 +65,7 @@ class EngineMonitor(AxisControls, MeasurementWindow):
         self.addAction(add)
         self.rack = InstrumentDock(self)
         self.panel.rack = self.rack
-        workspace = TraceWorkspace()
+        workspace = TraceWorkspace(renderer=self.panel.trace_renderer)
         self.panel.install_workspace(workspace)
         self.panel.overview_stats.guide_changed.connect(self.render)
         self.panel.trend_controls.interval.currentIndexChanged.connect(self.render)
@@ -183,6 +185,16 @@ class EngineMonitor(AxisControls, MeasurementWindow):
             self.toggle_instruments()
         elif action == "add":
             self.add_instrument()
+        elif action == "information":
+            node = self.hub.devices.get(key)
+            if node and self.instrument_commands_available:
+                dialog = InformationDialog(node, self._labels.get(key) or node.model, self)
+                dialog.open()
+        elif action == "self_test":
+            node = self.hub.devices.get(key)
+            if node and self.instrument_commands_available and node.can_self_test():
+                dialog = SelfTestDialog(node, self._labels.get(key) or node.model, self)
+                dialog.open()
         elif action == "rename":
             alias = self._labels.get(key, "")
             label, ok = QInputDialog.getText(
@@ -230,6 +242,7 @@ class EngineMonitor(AxisControls, MeasurementWindow):
             state = {
                 "offline": "Offline",
                 "ready": "Ready",
+                "testing": "Self-Test in progress…",
                 "connecting": "Connecting…",
                 "starting": "Configuring…",
                 "disconnecting": "Disconnecting…",
@@ -285,6 +298,7 @@ class EngineMonitor(AxisControls, MeasurementWindow):
                     summary=summary,
                     recording=view.phase == "running" and view.source is not None,
                     has_data=bool(series),
+                    can_self_test=view.self_test_available,
                 )
             )
         config = self.current
@@ -696,6 +710,7 @@ class EngineMonitor(AxisControls, MeasurementWindow):
         super().set_chart(mode)
 
     def render(self):
+        self.panel.trace_renderer.begin_frame(self.devices.values())
         rows, frames = [], {}
         ids = self._row_ids()
         if self.active_id not in ids:
@@ -763,6 +778,7 @@ class EngineMonitor(AxisControls, MeasurementWindow):
             phase = {
                 "offline": "Disconnected",
                 "ready": "Ready",
+                "testing": "Self-Test in progress…",
                 "connecting": "Connecting…",
                 "starting": "Configuring…",
                 "disconnecting": "Disconnecting…",

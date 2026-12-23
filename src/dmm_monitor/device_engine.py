@@ -1,7 +1,7 @@
 """Per-instrument state machine. Only the acquisition worker touches the instrument."""
 
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from queue import Empty
 
@@ -16,9 +16,11 @@ from dmm_monitor.device_profiles import (
     save_connection,
     serial_number,
 )
+from dmm_monitor.instrument_info import SUPPORTED, can_probe_usb
 from dmm_monitor.instruments import MODELS
 from dmm_monitor.local_api import ApiError
 from dmm_monitor.measurement_preferences import MeasurementPreferences
+from dmm_monitor.self_test import SelfTestResult, profile_for
 from dmm_monitor.session_data import Session
 
 
@@ -34,6 +36,10 @@ class Engine(QObject):
         self.directory = Path(self.preferences.value("directory", str(recordings_directory())))
         self.link_factory = link_factory or Link
         self.link = None
+        self._probe = None
+        self.information = None
+        self.information_pending = False
+        self.self_test_result = None
         self.phase = "offline"
         self.identity = ""
         self.last_link_error = None
@@ -62,8 +68,72 @@ class Engine(QObject):
     def saved_connection(self):
         return load_connection(self.preferences)
 
+    @property
+    def worker(self):
+        return self.link or self._probe
+
+    @property
+    def reconnect_required(self):
+        return any(result and result.reconnect for result in (self.information, self.self_test_result))
+
+    def can_self_test(self):
+        return (
+            self.phase == "ready"
+            and self.link is not None
+            and not self.want_close
+            and not self.information_pending
+            and not self.reconnect_required
+            and self.pending_config is None
+            and profile_for(self.model, self.identity) is not None
+        )
+
+    def request_self_test(self, link, session, *, confirmed=False):
+        # A dialog can outlive a reconnect or a command from the local API.
+        if (
+            confirmed is not True
+            or link is not self.link
+            or session is not self.session
+            or not self.can_self_test()
+        ):
+            return False
+        self.self_test_result = None
+        self.phase = "testing"
+        self.link.request_self_test(self.identity)
+        return True
+
+    def can_read_information(self):
+        if self.want_close or self.information_pending:
+            return False
+        if self.phase == "offline":
+            saved = self.saved_connection()
+            return can_probe_usb(saved) and not (
+                self.hub and self.hub.identity_owner("34410A", saved["identity"], self.device_id)
+            )
+        return (
+            self.phase == "ready"
+            and self.link is not None
+            and self.model in SUPPORTED
+            and not self.reconnect_required
+        )
+
+    def request_information(self):
+        if not self.can_read_information():
+            return False
+        if self.phase == "offline":
+            saved = self.saved_connection()
+            if self.hub:
+                self.hub.check_resource(self.device_id, saved["resource"])
+            probe = self.link_factory(saved, self.directory)
+            probe.start_probe()
+            self._probe = probe
+            self.timer.start()
+        else:
+            self.link.request_information()
+        self.information_pending = True
+        return True
+
     def connect_selection(self, selection):
-        if self.link is not None or self.want_close:
+        if self.worker is not None or self.want_close:
             raise ApiError(409, "The engine is already connected or is closing.")
         selection = connection_options(selection)
         if self.hub:
@@ -80,6 +150,14 @@ class Engine(QObject):
             self.last_link_error = str(exc)
             raise ApiError(503, "The acquisition worker could not start.") from exc
         self.link = worker
+        self.self_test_result = None
+        if not (
+            self.information
+            and serial_number(selection.get("identity", ""))
+            and self.information.matches(selection["resource"], selection["identity"])
+            and not self.information.error
+        ):
+            self.information = None
         self.selection = selection
         save_connection(self.preferences, selection)
         if selection["model"] is not None:
@@ -93,11 +171,16 @@ class Engine(QObject):
         self.timer.start()
 
     def apply_configuration(self, config, *, model=None):
+        if self.information_pending:
+            raise ApiError(409, "Wait for the information read to finish.")
         model = model or self.model
         if model not in MODELS or (self.link and model != self.model):
             raise ApiError(400, "Invalid model for this configuration.")
         if self.phase == "offline":
             if model != self.model:
+                self.identity = ""
+                self.selection = {}
+                self.information = None
                 save_connection(
                     self.preferences,
                     {"model": model, "resource": self.preferences.value("link/resource", "")},
@@ -125,6 +208,10 @@ class Engine(QObject):
         self.apply_configuration(self.current)
 
     def _require_ready(self):
+        if self.information_pending:
+            raise ApiError(409, "Wait for the information read to finish.")
+        if self.reconnect_required:
+            raise ApiError(409, "Reconnect the instrument before measuring.")
         if self.phase != "ready" or self.link is None or self.want_close:
             raise ApiError(409, "The instrument is not ready.")
 
@@ -170,9 +257,9 @@ class Engine(QObject):
             self.link.disconnect()
 
     def tick(self):
-        link = self.link
+        link = self.worker
         deadline = time.monotonic() + 0.02
-        while link is not None and self.link is link and time.monotonic() < deadline:
+        while link is not None and self.worker is link and time.monotonic() < deadline:
             try:
                 name, data = link.events.get_nowait()
             except Empty:
@@ -180,23 +267,50 @@ class Engine(QObject):
             self.receive(name, data)
 
     def receive(self, name, data):
-        if name == "connected":
+        if name == "information":
+            # Keep the last reading on a failed refresh, never across identities.
+            if (
+                data.error
+                and data.count is None
+                and self.information
+                and self.information.matches(data.resource, data.identity)
+            ):
+                data = replace(self.information, error=data.error, reconnect=data.reconnect)
+            self.information = data
+            self.information_pending = False
+            if self._probe is not None:
+                self._probe = None
+                self.timer.stop()
+                if self.want_close:
+                    self.shutdown_complete.emit()
+        elif name == "self_test":
+            self.self_test_result = data
+            if self.phase == "testing":
+                self.phase = "ready"
+            if data.reconnect:
+                self.last_link_error = "Reconnect before using this instrument again."
+            if data.status != "Not started":
+                self.information = None
+        elif name == "connected":
             if self.phase != "connecting" or self.want_close:
                 return
-            self.identity, self.model, self.ports, initial = data
+            identity, model, ports, initial = data
             expected = serial_number(self.selection.get("identity", ""))
-            if expected and expected != serial_number(self.identity):
+            if expected and expected != serial_number(identity):
                 self.last_link_error = (
                     "The instrument serial number changed. Edit the connection and test it again."
                 )
                 self.disconnect()
                 return
             if self.hub:
-                other = self.hub.identity_owner(self.model, self.identity, self.device_id)
+                other = self.hub.identity_owner(model, identity, self.device_id)
                 if other is not None:
                     self.last_link_error = f"This physical instrument is already connected as {other}."
                     self.disconnect()
                     return
+            self.identity, self.model, self.ports = identity, model, ports
+            if self.information and self.information.identity != identity:
+                self.information = None
             self.measurements.set_last_model(self.model, self.ports)
             self.current = self.measurements.restore(self.model, initial, self.ports)
             self.phase = "ready"
@@ -240,6 +354,8 @@ class Engine(QObject):
                 else:
                     self.link.pause_requested.clear()
         elif name == "error":
+            if self.phase == "testing":
+                self.self_test_result = SelfTestResult("Result unknown", str(data), True)
             self.last_link_error = str(data)
             self.pending_config = None
             # The worker is closing the instrument. Reject further changes
@@ -248,6 +364,7 @@ class Engine(QObject):
                 self.phase = "disconnecting"
         elif name == "disconnected":
             self.timer.stop()
+            self.information_pending = False
             self.phase = "offline"
             self.link = None
             self.held = False
@@ -264,19 +381,20 @@ class Engine(QObject):
         self.want_close = True
         if self.link is not None:
             self.disconnect()
-        else:
+        elif self._probe is None:
             QTimer.singleShot(0, self.shutdown_complete.emit)
 
     def finish_shutdown(self):
         """Restore the instrument even if Qt quits before the worker's final event."""
         self.want_close = True
         self.timer.stop()
-        if self.link is not None:
+        worker = self.worker
+        if worker is not None:
             self.disconnect()
-            self.link.join()
-            while self.link is not None:
+            worker.join()
+            while self.worker is worker:
                 try:
-                    name, data = self.link.events.get_nowait()
+                    name, data = worker.events.get_nowait()
                 except Empty:
                     break
                 self.receive(name, data)

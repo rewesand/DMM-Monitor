@@ -44,6 +44,7 @@ class InstrumentItem:
     summary: str = ""
     recording: bool = False
     has_data: bool = False
+    can_self_test: bool = False
 
     @property
     def title(self):

@@ -263,6 +263,13 @@ class Session:
             left = self._series[key][-1].time_seconds - span
         return tuple(t for i, t in trend.breaks if i > start_index and t >= left)
 
+    def series_edge(self, key: SeriesKey, start: int, left_time: float) -> int:
+        """First sample eligible for reduction at a common chart boundary."""
+        readings = self._series.get(key)
+        if not readings or key in self._unaligned:
+            return start
+        return bisect_left(readings, left_time, lo=start, key=lambda row: row.time_seconds)
+
     def series_window(
         self,
         key: SeriesKey | None = None,
@@ -277,14 +284,20 @@ class Session:
         start = max(start_index, 0)
         if not readings or start >= len(readings):
             return []
+        edge = start
         if span > 0 and math.isfinite(span) and key not in self._unaligned:
             left = readings[-1].time_seconds - span
-            edge = bisect_left(readings, left, lo=start, key=lambda reading: reading.time_seconds)
+            edge = self.series_edge(key, start, left)
             start = max(start, edge - 1)
         if plot_width > 0 and key not in self._unaligned:
-            samples_per_pixel = (len(readings) - start) // plot_width
+            samples_per_pixel = (len(readings) - edge) // plot_width
             if samples_per_pixel >= TrendIndex.block_size:
-                return self._trend_blocks[key].window(readings, start, samples_per_pixel)
+                # The off-screen neighbour provides continuity but must never
+                # displace the first visible block's minimum or maximum.
+                visible = self._trend_blocks[key].window(readings, edge, samples_per_pixel)
+                if start < edge:
+                    visible.insert(0, readings[start])
+                return visible
         return readings[start:]
 
     def stats(self, key: SeriesKey | None = None) -> Statistics:
